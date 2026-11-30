@@ -87,6 +87,12 @@ export const PERMISSIONS = {
   "capa.manager_review": "Review submitted CAPAs of own department (forward or return)",
   "capa.verify_close": "Verify and formally close CAPAs (or return them)",
   "capa.monitor": "See CAPA progress across scope",
+  // Risk Management
+  "risk.view": "View the risk register, heat map, reviews and indicators (own departments unless organisation-wide)",
+  "risk.edit": "Create and update risks, link controls / SOPs / CAPAs, propose assessments and treatments, record indicators and incidents",
+  "risk.approve": "Approve or return risk assessments and treatment decisions (never one's own)",
+  "risk.verify": "Verify completed risk treatments (never one's own)",
+  "risk.configure": "Configure the risk matrix, rating bands, tolerance and review cycle",
 } as const;
 export type Permission = keyof typeof PERMISSIONS;
 export const PERMISSION_KEYS = Object.keys(PERMISSIONS) as Permission[];
@@ -104,6 +110,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "records.view_all",
     "grc.view",
     "capa.monitor",
+    "risk.view",
+    "risk.configure",
   ],
   business_excellence: [
     "records.view_all",
@@ -117,6 +125,11 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "capa.assign_any",
     "capa.monitor",
     "admin.reassign",
+    "risk.view",
+    "risk.edit",
+    "risk.approve",
+    "risk.verify",
+    "risk.configure",
   ],
   compliance: [
     "records.view_all",
@@ -133,14 +146,19 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "capa.assign_any",
     "capa.verify_close",
     "capa.monitor",
+    "risk.view",
+    "risk.edit",
+    "risk.verify",
+    "risk.configure",
   ],
-  ceo: ["records.view_all", "grc.view", "sop.review_ceo", "capa.monitor"],
+  ceo: ["records.view_all", "grc.view", "sop.review_ceo", "capa.monitor", "risk.view", "risk.approve"],
   opex: [
     "records.view_all",
     "grc.view",
     "sop.create_any",
     "sop.edit_any_draft",
     "sop.review_opex",
+    "risk.view",
   ],
   department_manager: [
     "grc.view",
@@ -149,6 +167,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     "capa.assign_own_dept",
     "capa.manager_review",
     "capa.monitor",
+    "risk.view",
+    "risk.edit",
   ],
   department_member: MEMBER,
   auditor: MEMBER,

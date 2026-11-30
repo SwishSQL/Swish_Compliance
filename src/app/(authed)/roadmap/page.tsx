@@ -1,23 +1,26 @@
 import Link from "next/link";
+import { listOpenTreatments } from "@/features/risks/repository";
+import { riskViewer } from "@/features/risks/viewer";
+import { TREATMENT_STATUS_LABEL, TREATMENT_TYPE_LABEL } from "@/features/risks/rules";
+import type { RoadmapItem } from "@/features/roadmap/items";
 import { requirePermission } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
-import { queryAll, queryOne } from "@/lib/db";
+import { queryAll } from "@/lib/db";
 import {
   AUDIT_RESPONSE_ANSWERED_SQL,
   AUDIT_RESPONSE_PERFORMANCE_SQL,
   AUDIT_RESPONSE_SHORTFALL_SQL,
 } from "@/features/audits/types";
+import RoadmapFollowUp from "@/features/roadmap/RoadmapFollowUp";
+import { listRoadmapItems } from "@/features/roadmap/repository";
 import {
-  CAPA_STATUS_LABEL,
-  CAPA_STATUS_TONE,
-  CAPA_UNASSIGNED_TONE,
-  CAPA_UNASSIGNED_LABEL,
-  SEVERITY_LABEL,
-  SEVERITY_TONE,
-  type CapaStatus,
-  type CapaSeverity,
-} from "@/features/capa/types";
-
+  filterRoadmapItems,
+  parseRoadmapFilters,
+  roadmapOptions,
+  sortRoadmapItems,
+  summarizeRoadmap,
+} from "@/features/roadmap/items";
+import { SOP_IN_REVIEW_STATUSES } from "@/features/reports/metrics";
 type FrameworkRow = {
   id: number;
   code: string;
@@ -42,21 +45,6 @@ type FrameworkAuditScore = {
   open_failed_n: number;
 };
 
-type OpenFindingRow = {
-  audit_id: number;
-  framework_name: string | null;
-  control_name: string | null;
-  item_id: number;
-  question: string;
-  is_critical: boolean;
-  capa_id: number | null;
-  capa_code: string | null;
-  capa_status: CapaStatus | null;
-  capa_severity: CapaSeverity | null;
-  capa_due_date: string | null;
-  assigned_to_name: string | null;
-};
-
 type TestResultEvent = {
   id: number;
   check_id: number;
@@ -78,10 +66,44 @@ const DEFAULT_DAYS_BACK = 30;
 export default async function RoadmapPage({
   searchParams,
 }: {
-  searchParams: Promise<{ from?: string; to?: string }>;
+  searchParams: Promise<{
+    from?: string;
+    to?: string;
+    type?: string;
+    department?: string;
+    owner?: string;
+    status?: string;
+    due?: string;
+  }>;
 }) {
   const user = await requirePermission("records.view_all");
   const sp = await searchParams;
+
+  // Follow-up items, read live from audits and CAPAs.
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const filters = parseRoadmapFilters(sp);
+  const { items: complianceItems, capped } = await listRoadmapItems();
+  // Risk treatments (Risk Management) — same item shape, read live.
+  const treatments = await listOpenTreatments(await riskViewer(user));
+  const treatmentItems: RoadmapItem[] = treatments.map((t) => ({
+    key: `treatment:${t.id}`,
+    group: "risk_treatment",
+    isCapa: false,
+    title: `${t.code ? `${t.code} · ` : ""}${t.title}`,
+    href: `/risks/treatments/${t.id}`,
+    source: `Risk ${t.risk_code ?? `#${t.risk_id}`} · ${TREATMENT_TYPE_LABEL[t.treatment_type]}`,
+    sourceHref: `/risks/register/${t.risk_id}`,
+    ownerId: t.owner_id,
+    ownerName: t.owner_name,
+    departmentId: t.department_id,
+    departmentName: t.department_name,
+    dueDate: t.due_date,
+    statusKey: `treatment:${t.status}`,
+    statusLabel: `Treatment — ${TREATMENT_STATUS_LABEL[t.status]}`,
+    severity: null,
+  }));
+  const allItems = [...complianceItems, ...treatmentItems];
+  const followUp = sortRoadmapItems(filterRoadmapItems(allItems, filters, todayStr), todayStr);
 
   // Default to the last 30 days when no range is picked. We render the
   // ISO strings back into the date inputs so the form remembers state.
@@ -118,7 +140,7 @@ export default async function RoadmapPage({
        (SELECT COUNT(*) FROM sops s
         JOIN control_links cl ON cl.entity_type = 'sop' AND cl.entity_id = s.id
         JOIN controls cc ON cc.id = cl.control_id
-        WHERE cc.framework_id = f.id AND s.status IN ('draft','pending_review')) AS draft_sops
+        WHERE cc.framework_id = f.id AND s.status IN (${["draft", ...SOP_IN_REVIEW_STATUSES].map((x) => `'${x}'`).join(",")})) AS draft_sops
      FROM frameworks f
      LEFT JOIN controls c ON c.framework_id = f.id
      GROUP BY f.id, f.code, f.name, f.is_active
@@ -175,61 +197,6 @@ export default async function RoadmapPage({
     auditScores.map((s) => [s.framework_id, s])
   );
 
-  // Cross-program blockers
-  const blockers = await queryOne<{
-    overdue_capas: number;
-    overdue_checks: number;
-    critical_capas: number;
-    pending_sops: number;
-    failing_checks: number;
-  }>(
-    `SELECT
-       (SELECT COUNT(*) FROM corrective_actions
-         WHERE due_date < CAST(SYSUTCDATETIME() AS DATE)
-           AND status IN ('open','assigned','in_progress','pending_manager_review','pending_compliance_verification','returned','submitted'))                                AS overdue_capas,
-       (SELECT COUNT(*) FROM checks
-         WHERE next_due_date < CAST(SYSUTCDATETIME() AS DATE) AND is_active = 1)            AS overdue_checks,
-       (SELECT COUNT(*) FROM corrective_actions
-         WHERE severity = 'critical' AND status IN ('open','assigned','in_progress','pending_manager_review','pending_compliance_verification','returned','submitted'))      AS critical_capas,
-       (SELECT COUNT(*) FROM sops WHERE status = 'pending_review')                          AS pending_sops,
-       (SELECT COUNT(*) FROM checks WHERE last_status = 'failing')                          AS failing_checks`
-  );
-
-  // Open audit findings — every failed audit question whose CAPA is
-  // still unresolved (or was never assigned). This is CURRENT state,
-  // not history, so it deliberately ignores the timeline date filter.
-  // Overdue first, then by severity, then nearest due date.
-  const openFindings = await queryAll<OpenFindingRow>(
-    `SELECT TOP (100)
-       a.id AS audit_id,
-       fw.name AS framework_name,
-       ctrl.name AS control_name,
-       i.id AS item_id, i.question, i.is_critical,
-       ca.id AS capa_id, ca.code AS capa_code,
-       ca.status AS capa_status, ca.severity AS capa_severity,
-       ca.due_date AS capa_due_date,
-       u.display_name AS assigned_to_name
-     FROM audit_responses r
-     JOIN audits          a    ON a.id  = r.audit_id
-     JOIN checklist_items i    ON i.id  = r.item_id
-     LEFT JOIN frameworks fw   ON fw.id = a.framework_id
-     LEFT JOIN controls   ctrl ON ctrl.id = a.control_id
-     LEFT JOIN corrective_actions ca
-       ON ca.source_audit_id = a.id AND ca.source_item_id = i.id
-     LEFT JOIN users      u    ON u.id  = ca.assigned_to
-     WHERE ${AUDIT_RESPONSE_SHORTFALL_SQL}
-       AND a.status IN ('submitted','closed')
-       AND (ca.id IS NULL
-            OR ca.status IN ('open','assigned','in_progress','pending_manager_review','pending_compliance_verification','returned','submitted','rejected'))
-     ORDER BY
-       CASE WHEN ca.due_date < CAST(SYSUTCDATETIME() AS DATE) THEN 0 ELSE 1 END,
-       CASE ca.severity
-         WHEN 'critical' THEN 0 WHEN 'high' THEN 1
-         WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-       CASE WHEN ca.due_date IS NULL THEN 1 ELSE 0 END, ca.due_date,
-       a.id DESC, i.sort_order, i.id`
-  );
-
   // Test results timeline — every check_result inside the chosen window,
   // joined back to its check / control / framework so the row can show
   // the full lineage without per-row follow-ups. Order newest first.
@@ -268,19 +235,19 @@ export default async function RoadmapPage({
   return (
     <Workspace
       section="Workspace / Roadmap"
-      subtitle="Program readiness and active blockers across all frameworks"
+      subtitle="Operational follow-up: audits, findings, CAPAs and verification"
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      {/* Blockers strip */}
-      <h3 className="text-xs uppercase tracking-widest text-gray-500 mb-3">Top blockers right now</h3>
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-8">
-        <Block href="/capa?status=open" label="Critical CAPAs open" value={blockers?.critical_capas ?? 0} tone="red" />
-        <Block href="/capa" label="Overdue CAPAs" value={blockers?.overdue_capas ?? 0} tone="red" />
-        <Block href="/tests?status=failing" label="Failing checks" value={blockers?.failing_checks ?? 0} tone="red" />
-        <Block href="/tests" label="Overdue checks" value={blockers?.overdue_checks ?? 0} tone="amber" />
-        <Block href="/sops?status=pending_review" label="SOPs awaiting approval" value={blockers?.pending_sops ?? 0} tone="amber" />
-      </div>
+      <RoadmapFollowUp
+        items={followUp}
+        total={allItems.length}
+        summary={summarizeRoadmap(allItems, todayStr)}
+        filters={filters}
+        options={roadmapOptions(allItems)}
+        today={todayStr}
+        capped={capped}
+      />
 
       {/* Per-framework readiness — collapsed by default (user spec) */}
       <details className="group mb-4">
@@ -342,7 +309,7 @@ export default async function RoadmapPage({
                     <span><span className="inline-block w-2 h-2 rounded-full bg-sky-500 mr-1" />{s.remediated_n} remediated</span>
                     <span><span className="inline-block w-2 h-2 rounded-full bg-red-500 mr-1" />{s.open_failed_n} open finding{s.open_failed_n === 1 ? "" : "s"}</span>
                     {f.open_capas > 0 && <span className="text-red-700 font-medium">· {f.open_capas} open CAPAs</span>}
-                    {f.draft_sops > 0 && <span className="text-amber-700">· {f.draft_sops} draft SOPs</span>}
+                    {f.draft_sops > 0 && <span className="text-amber-700">· {f.draft_sops} SOPs in draft or review</span>}
                   </div>
                 </>
               ) : (
@@ -355,141 +322,6 @@ export default async function RoadmapPage({
           );
         })}
       </div>
-      </details>
-
-      {/* ─── Open audit findings (failed questions + their CAPAs) —
-          collapsed by default (user spec) ─── */}
-      <details className="group mt-6">
-        <summary className="cursor-pointer list-none flex items-center justify-between gap-3 flex-wrap mb-3">
-          <span className="flex items-center gap-2">
-            <span className="transition-transform group-open:rotate-90 text-gray-400 text-xs">▶</span>
-            <span className="text-xs uppercase tracking-widest text-gray-500">
-              Open audit findings &amp; CAPAs ({openFindings.length})
-            </span>
-          </span>
-        </summary>
-      <div className="flex items-center justify-between mb-3 gap-3 flex-wrap">
-        <h3 className="text-xs uppercase tracking-widest text-gray-500 sr-only">
-          Open audit findings &amp; CAPAs
-        </h3>
-        <Link
-          href="/capa"
-          className="text-xs text-brand-700 hover:underline"
-        >
-          Open Corrective Actions →
-        </Link>
-      </div>
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden mb-2">
-        {openFindings.length === 0 ? (
-          <div className="px-6 py-10 text-center text-gray-400 text-sm">
-            No open audit findings — every failed question is resolved. 🎉
-          </div>
-        ) : (
-          <ul className="divide-y divide-gray-100">
-            {openFindings.map((f) => {
-              const overdue =
-                f.capa_due_date != null &&
-                new Date(f.capa_due_date) <
-                  new Date(new Date().toDateString());
-              return (
-                <li
-                  key={`${f.audit_id}-${f.item_id}`}
-                  className="px-5 py-3 hover:bg-gray-50 flex items-start gap-3 group"
-                >
-                  <span
-                    className={`shrink-0 w-2.5 h-2.5 rounded-full mt-1.5 ${
-                      overdue || f.capa_severity === "critical"
-                        ? "bg-red-500"
-                        : f.capa_id && f.assigned_to_name
-                        ? "bg-amber-500"
-                        : "bg-gray-300"
-                    }`}
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-0.5 flex-wrap">
-                      <Link
-                        href={
-                          f.capa_id
-                            ? `/capa/${f.capa_id}`
-                            : `/capa?audit_id=${f.audit_id}`
-                        }
-                        className="text-sm font-medium text-gray-900 group-hover:text-brand-700"
-                      >
-                        {f.question}
-                      </Link>
-                      {f.is_critical && (
-                        <span className="text-[10px] font-medium bg-red-100 text-red-700 px-1.5 py-0.5 rounded">
-                          CRITICAL
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px] text-gray-500 flex-wrap">
-                      {f.framework_name && (
-                        <span className="text-emerald-700">
-                          {f.framework_name}
-                        </span>
-                      )}
-                      {f.control_name && (
-                        <span className="text-amber-700">
-                          {f.control_name}
-                        </span>
-                      )}
-                      {f.capa_code && (
-                        <span className="font-mono text-gray-500">
-                          {f.capa_code}
-                        </span>
-                      )}
-                      {f.capa_status ? (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border ${CAPA_STATUS_TONE[f.capa_status]}`}
-                        >
-                          {CAPA_STATUS_LABEL[f.capa_status]}
-                        </span>
-                      ) : (
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border ${CAPA_UNASSIGNED_TONE}`}>
-                          {CAPA_UNASSIGNED_LABEL}
-                        </span>
-                      )}
-                      {f.capa_severity && (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border ${SEVERITY_TONE[f.capa_severity]}`}
-                        >
-                          {SEVERITY_LABEL[f.capa_severity]}
-                        </span>
-                      )}
-                      {f.assigned_to_name && (
-                        <span className="text-gray-600">
-                          → {f.assigned_to_name}
-                        </span>
-                      )}
-                      {f.capa_due_date && (
-                        <span
-                          className={
-                            overdue ? "text-red-600 font-semibold" : ""
-                          }
-                        >
-                          due{" "}
-                          {new Date(f.capa_due_date).toLocaleDateString()}
-                          {overdue && " · OVERDUE"}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-      {openFindings.length === 100 && (
-        <div className="text-[11px] text-gray-400 mb-2">
-          Showing the 100 most urgent findings —{" "}
-          <Link href="/capa" className="text-brand-700 hover:underline">
-            see all on the Corrective Actions page
-          </Link>
-          .
-        </div>
-      )}
       </details>
 
       {/* ─── Test results timeline — collapsed by default (user spec) ─── */}
@@ -660,23 +492,5 @@ export default async function RoadmapPage({
       </div>
       </details>
     </Workspace>
-  );
-}
-
-function Block({
-  href, label, value, tone,
-}: {
-  href: string; label: string; value: number; tone: "red" | "amber" | "brand";
-}) {
-  const tones = {
-    red: "border-red-200 bg-red-50 text-red-700",
-    amber: "border-amber-200 bg-amber-50 text-amber-700",
-    brand: "border-brand-200 bg-brand-50 text-brand-700",
-  };
-  return (
-    <Link href={href} className={`block rounded-xl border p-4 hover:shadow-md transition-shadow ${tones[tone]}`}>
-      <div className="text-[10px] uppercase tracking-widest opacity-70 mb-1">{label}</div>
-      <div className="text-3xl font-bold">{value}</div>
-    </Link>
   );
 }

@@ -1,4 +1,5 @@
 import { getUserScope } from "@/lib/auth/access";
+import MyRiskWork from "@/features/risks/MyRiskWork";
 import { SOP_STAGE_PERMISSION } from "@/features/sops/types";
 import Link from "next/link";
 import { requireUser } from "@/lib/auth/guard";
@@ -345,6 +346,8 @@ export default async function MyWorkPage() {
           tone="brand"
         />
       </div>
+
+      <MyRiskWork user={user} />
 
       {/* ── Main content grid ──────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

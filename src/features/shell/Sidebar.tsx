@@ -12,9 +12,29 @@ type IconKey =
   | "sops" | "checklists" | "questions" | "audits" | "capa"
   | "domains" | "frameworks" | "controls" | "policies"
   | "admin-home" | "users" | "brands" | "departments" | "org-units" | "config" | "audit-logs" | "import"
-  | "logout" | "chevron-right" | "menu" | "close";
+  | "logout" | "chevron-right" | "menu" | "close"
+  | "risk" | "heatmap" | "pulse";
 
 const ICON_PATHS: Record<IconKey, React.ReactNode> = {
+  risk: (
+    <>
+      <path d="M12 3 2.5 20h19L12 3Z" />
+      <path d="M12 10v4M12 17h.01" />
+    </>
+  ),
+  heatmap: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <rect x="14" y="14" width="7" height="7" rx="1" />
+    </>
+  ),
+  pulse: (
+    <>
+      <path d="M3 12h4l2-6 4 12 2-6h6" />
+    </>
+  ),
   "my-work": (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -250,6 +270,17 @@ const ASSURANCE: Section = {
   ],
 };
 
+const RISK_MANAGEMENT: Section = {
+  label: "Risk Management",
+  items: [
+    { href: "/risks", label: "Risk Overview", icon: "risk" },
+    { href: "/risks/register", label: "Risk Register", icon: "policies" },
+    { href: "/risks/heatmap", label: "Heat Map & Appetite", icon: "heatmap" },
+    { href: "/risks/reviews", label: "Risk Reviews", icon: "my-work" },
+    { href: "/risks/indicators", label: "Indicators & Incidents", icon: "pulse" },
+  ],
+};
+
 const ADMINISTRATION: Section = {
   label: "Administration",
   items: [
@@ -280,6 +311,9 @@ function roleLabel(role: string): string {
 }
 
 function isItemActive(pathname: string, href: string): boolean {
+  // Risk Overview is the parent path of the other risk pages; only an
+  // exact match makes it the active item.
+  if (href === "/risks") return pathname === href;
   return pathname === href || pathname.startsWith(href + "/");
 }
 
@@ -442,6 +476,7 @@ export default function Sidebar({
     keep(WORKSPACE, (href) => href === "/my-work" || has("records.view_all")),
     keep(COMPLIANCE_LIBRARY, (href) => href === "/sops" || has("grc.view")),
     ASSURANCE,
+    has("risk.view") ? RISK_MANAGEMENT : null,
     keep(ADMINISTRATION, (href) => {
       if (href === "/admin/audit-logs") return has("admin.audit_logs");
       if (href === "/admin/permissions") return has("admin.permissions");
@@ -545,7 +580,7 @@ export default function Sidebar({
     <>
       {/* ─── Mobile top bar (hamburger + brand) ─────────────────────── */}
       <div
-        className="md:hidden fixed top-0 left-0 right-0 z-30 flex items-center justify-between px-4 h-14 bg-[#0d3a2a] dark:bg-[#0a0a0a] border-b border-white/[0.06] text-white"
+        className="md:hidden fixed top-0 left-0 right-0 z-30 flex items-center justify-between px-4 h-14 bg-[#0d3a2a] dark:bg-[#101211] border-b border-white/[0.06] text-white"
         style={{ paddingTop: "env(safe-area-inset-top)" }}
       >
         <button
@@ -585,7 +620,7 @@ export default function Sidebar({
           type="button"
           onClick={toggleCollapsed}
           aria-label="Show navigation"
-          className="hidden md:flex fixed top-3 left-0 z-50 items-center gap-1 pl-2 pr-3 py-2 rounded-r-lg bg-[#0d4530] dark:bg-[#141414] text-white shadow-lg hover:bg-[#10523a] border border-l-0 border-white/[0.08]"
+          className="hidden md:flex fixed top-3 left-0 z-50 items-center gap-1 pl-2 pr-3 py-2 rounded-r-lg bg-[#0d4530] dark:bg-[#141715] text-white shadow-lg hover:bg-[#10523a] border border-l-0 border-white/[0.08]"
         >
           <Icon name="menu" size={18} />
           <span className="text-[11px] font-medium">Menu</span>
@@ -594,7 +629,7 @@ export default function Sidebar({
 
       {/* ─── Sidebar / drawer ───────────────────────────────────────── */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-72 md:w-64 flex flex-col bg-gradient-to-b from-[#10523a] via-[#0d4530] to-[#0a3826] dark:from-[#141414] dark:via-[#0d0d0d] dark:to-[#070707] border-r border-white/[0.06] transform transition-transform duration-200 ease-out ${
+        className={`fixed inset-y-0 left-0 z-50 w-72 md:w-64 flex flex-col bg-gradient-to-b from-[#10523a] via-[#0d4530] to-[#0a3826] dark:from-[#141715] dark:via-[#121513] dark:to-[#0e100f] border-r border-white/[0.06] transform transition-transform duration-200 ease-out ${
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         } ${collapsed ? "md:-translate-x-full" : "md:translate-x-0"}`}
         style={{

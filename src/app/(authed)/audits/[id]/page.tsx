@@ -1,4 +1,5 @@
 import { getUserScope } from "@/lib/auth/access";
+import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser, canDeleteOrArchive } from "@/lib/auth/guard";
@@ -25,6 +26,7 @@ import {
 } from "@/features/audits/types";
 import { FINDING_THRESHOLD_PERCENT } from "@/features/audits/types";
 import type { AuditScopeRow } from "@/features/audits/types";
+import { evaluateCounts } from "@/features/audits/scoring";
 
 /** How the audit was scoped (migration 042). Legacy audits have no value. */
 const SCOPE_TYPE_LABEL: Record<string, string> = {
@@ -79,49 +81,36 @@ export default async function AuditDetailPage({
     (isAssignee || (isOwner && user.permissions.has("audit.create")));
   const isOpen = audit.status === "in_progress" && canEdit;
 
-  // Group scope rows: test → template → items. Same item can appear under
-  // multiple tests on purpose — the auditor sees the question in the
-  // context of each test it belongs to.
-  const grouped = groupByTestAndTemplate(scopeRows);
+  // Group scope rows: control → source (test · checklist) → questions.
+  // Every selected control is on the same page; the same question can sit
+  // under more than one control on purpose — it is one stored answer, shown
+  // in each place it applies.
+  const grouped = groupByControl(scopeRows);
+  const testCount = new Set(scopeRows.map((r) => r.test_id)).size;
 
-  // Progress is computed over UNIQUE item ids (a question that appears
-  // under three tests is still one answer in the underlying response row).
-  const uniqueAnswered = new Set(
-    scopeRows.filter((r) => r.response).map((r) => r.item_id)
-  ).size;
-  const uniqueTotal = new Set(scopeRows.map((r) => r.item_id)).size;
-  // A "finding" is any applicable answer under the threshold, not just an
-  // outright No, and not one that was entirely N-A (migration 054).
-  const uniqueFailed = new Set(
-    scopeRows
-      .filter((r) => {
-        const applicable = (r.yes_percent ?? 0) + (r.no_percent ?? 0);
-        if (applicable === 0) return false;
-        return ((r.yes_percent ?? 0) / applicable) * 100 < FINDING_THRESHOLD_PERCENT;
-      })
-      .map((r) => r.item_id)
-  ).size;
+  // One entry per DISTINCT question: audit_responses is unique on
+  // (audit_id, item_id), so progress and findings must not double count a
+  // question that appears under several controls.
+  const uniqueRows = [...new Map(scopeRows.map((r) => [r.item_id, r])).values()];
+  const uniqueTotal = uniqueRows.length;
+  let uniqueAnswered = 0;
+  let uniqueFailed = 0;
+  for (const r of uniqueRows) {
+    const o = rowOutcome(r);
+    if (o !== "no_data") uniqueAnswered += 1;
+    if (o === "fail") uniqueFailed += 1;
+  }
 
-  // Seed for the shared answer state — one entry per DISTINCT item, for the
-  // same reason the progress counters dedupe: audit_responses is unique on
-  // (audit_id, item_id), so a question shown under three tests is still a
-  // single answer. Feeding duplicates in would make the "answered X of Y"
-  // counter overcount.
-  const answerSeed = [
-    ...new Map(
-      scopeRows.map((r) => [
-        r.item_id,
-        {
-          itemId: r.item_id,
-          response: r.response as "pass" | "fail" | "na" | null,
-          yesPercent: r.yes_percent,
-          noPercent: r.no_percent,
-          naPercent: r.na_percent,
-          notes: r.notes,
-        },
-      ])
-    ).values(),
-  ];
+  const answerSeed = uniqueRows.map((r) => ({
+    itemId: r.item_id,
+    yesCount: r.yes_count,
+    noCount: r.no_count,
+    naCount: r.na_count,
+    yesPercent: r.yes_percent,
+    noPercent: r.no_percent,
+    naPercent: r.na_percent,
+    notes: r.notes,
+  }));
 
   const auditFallbackLabel = `Audit — ${audit.department_name ?? "Unscoped"} (${new Date(audit.audit_date).toLocaleDateString()})`;
   const headerTitle = audit.template_name
@@ -219,8 +208,8 @@ export default async function AuditDetailPage({
                 ) : "—"}
               </Field>
               <Field label="Tests">
-                {grouped.length > 0
-                  ? `${grouped.length} test${grouped.length === 1 ? "" : "s"}`
+                {testCount > 0
+                  ? `${grouped.length} control${grouped.length === 1 ? "" : "s"} · ${testCount} test${testCount === 1 ? "" : "s"}`
                   : "—"}
               </Field>
             </div>
@@ -298,7 +287,7 @@ export default async function AuditDetailPage({
 
         <div className="text-xs text-gray-500 pt-3 border-t border-gray-100">
           {isOpen
-            ? `Answered ${uniqueAnswered} of ${uniqueTotal} unique items${
+            ? `${uniqueAnswered} of ${uniqueTotal} questions with totals${
                 uniqueFailed > 0
                   ? ` — ${uniqueFailed} below ${FINDING_THRESHOLD_PERCENT}%`
                   : ""
@@ -313,6 +302,8 @@ export default async function AuditDetailPage({
             : "Submitted with no summary."}
         </div>
       </div>
+
+      <LinkedRecordsPanel kind="audit" id={id} user={user} />
 
       {/* Edit-rights notice */}
       {isClosed && (
@@ -344,10 +335,10 @@ export default async function AuditDetailPage({
         </div>
       )}
 
-      {/* ─── Tests → Checklists → Questions ───
+      {/* ─── Worksheet: every control's questions on one page ───
           Everything from here down shares one AuditAnswersProvider so a
-          single "Save all answers" bar (and Submit) can write every
-          answer at once, instead of a Save per question. */}
+          single "Save all" bar (and Submit) can write every answer at
+          once, instead of a Save per question. */}
       <AuditAnswersProvider
         auditId={audit.id}
         canEdit={isOpen}
@@ -356,101 +347,68 @@ export default async function AuditDetailPage({
       {grouped.length === 0 ? (
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-12 text-center text-gray-400">
           No tests linked to this audit. Pick tests when creating the audit
-          so the checklists appear here.
+          so the questions appear here.
         </div>
       ) : (
-        <div className="space-y-3 mb-4">
-          {grouped.map((test) => (
-            <div
-              key={test.test_id}
-              className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden"
-            >
-              {/* Test header */}
-              <div className="px-5 py-3 border-b border-gray-100 bg-gray-50/60">
-                <div className="flex items-center gap-3">
-                  {test.test_code && (
-                    <span className="font-mono text-[10px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
-                      {test.test_code}
-                    </span>
-                  )}
-                  <h3 className="text-sm font-semibold text-gray-800">
-                    {test.test_name}
-                  </h3>
-                  <span className="text-xs text-gray-500 ml-auto">
-                    {test.templates.length} checklist
-                    {test.templates.length === 1 ? "" : "s"} ·{" "}
-                    {test.templates.reduce(
-                      (acc, t) => acc + t.items.length,
-                      0
-                    )}{" "}
-                    question
-                    {test.templates.reduce(
-                      (acc, t) => acc + t.items.length,
-                      0
-                    ) === 1
-                      ? ""
-                      : "s"}
-                  </span>
-                </div>
-              </div>
-
-              {/* Each checklist is a <details> so the user clicks to expand */}
-              {test.templates.map((tpl) => (
-                <details
-                  key={`${test.test_id}-${tpl.template_id}`}
-                  className="group border-b border-gray-100 last:border-b-0"
-                >
-                  <summary className="px-5 py-3 cursor-pointer flex items-center gap-3 hover:bg-gray-50">
-                    <span className="text-gray-400 group-open:rotate-90 transition-transform">
-                      ▶
-                    </span>
-                    <span className="text-sm font-medium text-gray-800">
-                      {tpl.template_name}
-                    </span>
-                    {tpl.template_code && (
-                      <span className="font-mono text-[10px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
-                        {tpl.template_code}
-                      </span>
-                    )}
-                    <span className="text-xs text-gray-500 ml-auto">
-                      {tpl.items.length} question
-                      {tpl.items.length === 1 ? "" : "s"}
-                    </span>
-                  </summary>
-                  <table className="w-full text-sm">
-                    <thead className="bg-gray-50 text-gray-600 text-[10px] uppercase tracking-wider">
-                      <tr>
-                        <th className="text-left px-3 py-2 font-medium w-12">
-                          #
-                        </th>
-                        <th className="text-left px-3 py-2 font-medium">
-                          Question
-                        </th>
-                        <th className="text-left px-3 py-2 font-medium w-16">
-                          Weight
-                        </th>
-                        <th className="text-left px-3 py-2 font-medium">
-                          Answer
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tpl.items.map((item, idx) => (
-                        <AuditQuestionRow
-                          key={`${test.test_id}-${item.item_id}`}
-                          itemId={item.item_id}
-                          question={item.question}
-                          weight={item.weight}
-                          isCritical={item.is_critical}
-                          itemNo={idx + 1}
-                        />
-                      ))}
-                    </tbody>
-                  </table>
-                </details>
-              ))}
+        <div className="mb-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-3 border-b border-gray-100 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <h3 className="text-sm font-semibold text-gray-800">Audit worksheet</h3>
+              <p className="text-xs text-gray-500">
+                Enter the Yes, No and N/A totals from your review workbook for each
+                question. Compliance = Yes ÷ (Yes + No); N/A is left out. A question
+                passes at {FINDING_THRESHOLD_PERCENT}% or above, compared before rounding.
+              </p>
             </div>
-          ))}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 text-gray-600 text-[10px] uppercase tracking-wider">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-medium w-10">#</th>
+                    <th className="text-left px-3 py-2 font-medium">Question</th>
+                    <th className="text-right px-3 py-2 font-medium w-20">Yes</th>
+                    <th className="text-right px-3 py-2 font-medium w-20">No</th>
+                    <th className="text-right px-3 py-2 font-medium w-20">N/A</th>
+                    <th className="text-left px-3 py-2 font-medium w-28">Reviewed</th>
+                    <th className="text-left px-3 py-2 font-medium w-36">Compliance / result</th>
+                    <th className="text-left px-3 py-2 font-medium">Auditor note</th>
+                  </tr>
+                </thead>
+                {grouped.map((ctl) => (
+                  <tbody key={ctl.key} id={ctl.control_id ? `control-${ctl.control_id}` : undefined}>
+                    <tr className="bg-brand-50/70 border-t-2 border-gray-200">
+                      <th colSpan={8} scope="rowgroup" className="text-left px-3 py-2.5 font-normal">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] uppercase tracking-[0.18em] text-gray-500 font-semibold">
+                            Control
+                          </span>
+                          {ctl.control_id ? (
+                            <Link
+                              href={`/controls/${ctl.control_id}`}
+                              className="text-sm font-semibold text-brand-800 hover:underline"
+                            >
+                              {ctl.control_code ? `${ctl.control_code} · ` : ""}
+                              {ctl.control_name}
+                            </Link>
+                          ) : (
+                            <span className="text-sm font-semibold text-gray-700">
+                              Tests not linked to a control
+                            </span>
+                          )}
+                          <span className="ml-auto text-xs text-gray-500">
+                            {ctl.questionCount} question{ctl.questionCount === 1 ? "" : "s"}
+                          </span>
+                        </div>
+                      </th>
+                    </tr>
+                    {ctl.sources.map((src) => (
+                      <SourceRows key={src.key} src={src} />
+                    ))}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          </div>
 
           {/* The one Save for every question above. */}
           <AuditSaveAllBar />
@@ -459,12 +417,13 @@ export default async function AuditDetailPage({
 
       {/* ─── Actions ─── */}
       {isOpen && (
-        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 space-y-5">
-          <h3 className="text-sm font-semibold text-gray-700">Submit audit</h3>
+        <div id="workbook" className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 space-y-5">
+          <h3 className="text-sm font-semibold text-gray-700">Review workbook &amp; submit</h3>
 
-          {/* Multi-file attachments — sits ABOVE the form so files persist
-              even if the auditor doesn't submit yet. AuditAttachments owns
-              its own server actions; the Submit form below stays isolated. */}
+          {/* Review workbook + any other evidence, at the audit level — sits
+              ABOVE the form so files persist even if the auditor doesn't
+              submit yet. AuditAttachments owns its own server actions; the
+              Submit form below stays isolated. */}
           <AuditAttachments
             auditId={audit.id}
             attachments={attachments}
@@ -498,7 +457,7 @@ export default async function AuditDetailPage({
       {/* Read-only attachments for submitted/closed audits — so reviewers
           can still download the files the auditor uploaded. */}
       {!isOpen && attachments.length > 0 && (
-        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-4">
+        <div id="workbook" className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-4">
           <AuditAttachments
             auditId={audit.id}
             attachments={attachments}
@@ -553,59 +512,118 @@ export default async function AuditDetailPage({
 
 /* ─── Helpers ─────────────────────────────────────────────────────── */
 
-type GroupedTemplate = {
+type GroupedSource = {
+  key: string;
+  test_id: number;
+  test_code: string | null;
+  test_name: string;
   template_id: number;
   template_code: string | null;
   template_name: string;
   items: AuditScopeRow[];
 };
 
-type GroupedTest = {
-  test_id: number;
-  test_code: string | null;
-  test_name: string;
-  templates: GroupedTemplate[];
+type GroupedControl = {
+  key: string;
+  control_id: number | null;
+  control_code: string | null;
+  control_name: string | null;
+  questionCount: number;
+  sources: GroupedSource[];
 };
 
 /**
- * Walks the flat (test, item) pair list once, building a tree where
- * each test holds its templates and each template holds its items in
- * source order. Linear in row count — no nested sorts.
+ * Walks the flat (test, item) list once (already ordered control → test →
+ * checklist → question by the query) and builds control → source → items.
+ * A "source" is the test + checklist the questions came from, kept visible
+ * above each block of questions.
  */
-function groupByTestAndTemplate(rows: AuditScopeRow[]): GroupedTest[] {
-  const tests: GroupedTest[] = [];
-  const testIdx = new Map<number, number>();
-  const tplIdx = new Map<string, number>(); // key: testId-tplId
+function groupByControl(rows: AuditScopeRow[]): GroupedControl[] {
+  const controls: GroupedControl[] = [];
+  const ctlIdx = new Map<string, GroupedControl>();
+  const srcIdx = new Map<string, GroupedSource>();
 
   for (const r of rows) {
-    let ti = testIdx.get(r.test_id);
-    if (ti === undefined) {
-      ti = tests.length;
-      testIdx.set(r.test_id, ti);
-      tests.push({
+    const ck = r.control_id === null ? "none" : String(r.control_id);
+    let ctl = ctlIdx.get(ck);
+    if (!ctl) {
+      ctl = {
+        key: ck,
+        control_id: r.control_id,
+        control_code: r.control_code,
+        control_name: r.control_name,
+        questionCount: 0,
+        sources: [],
+      };
+      ctlIdx.set(ck, ctl);
+      controls.push(ctl);
+    }
+    const sk = `${ck}-${r.test_id}-${r.template_id}`;
+    let src = srcIdx.get(sk);
+    if (!src) {
+      src = {
+        key: sk,
         test_id: r.test_id,
         test_code: r.test_code,
         test_name: r.test_name,
-        templates: [],
-      });
-    }
-    const test = tests[ti];
-
-    const tk = `${r.test_id}-${r.template_id}`;
-    let pi = tplIdx.get(tk);
-    if (pi === undefined) {
-      pi = test.templates.length;
-      tplIdx.set(tk, pi);
-      test.templates.push({
         template_id: r.template_id,
         template_code: r.template_code,
         template_name: r.template_name,
         items: [],
-      });
+      };
+      srcIdx.set(sk, src);
+      ctl.sources.push(src);
     }
-    test.templates[pi].items.push(r);
+    src.items.push(r);
+    ctl.questionCount += 1;
   }
-  return tests;
+  return controls;
+}
+
+/** Stored outcome of one question: counts when present, else the older
+ *  percentage answer — the same rule the score uses. */
+function rowOutcome(r: AuditScopeRow): "no_data" | "no_applicable" | "pass" | "fail" {
+  if (r.yes_count !== null) {
+    return evaluateCounts(r.yes_count, r.no_count, r.na_count).result;
+  }
+  if (r.yes_percent === null) return "no_data";
+  return evaluateCounts(r.yes_percent, r.no_percent, r.na_percent).result;
+}
+
+function SourceRows({ src }: { src: GroupedSource }) {
+  return (
+    <>
+      <tr className="bg-gray-50/70 border-t border-gray-100">
+        <td colSpan={8} className="px-3 py-1.5 text-xs text-gray-600">
+          <span className="text-[10px] uppercase tracking-wider text-gray-400 mr-1.5">Test</span>
+          <Link href={`/tests/${src.test_id}`} className="text-gray-800 hover:underline">
+            {src.test_code ? `${src.test_code} · ` : ""}
+            {src.test_name}
+          </Link>
+          <span className="text-[10px] uppercase tracking-wider text-gray-400 ml-4 mr-1.5">
+            Checklist
+          </span>
+          <Link
+            href={`/checklists/templates/${src.template_id}`}
+            className="text-gray-800 hover:underline"
+          >
+            {src.template_code ? `${src.template_code} · ` : ""}
+            {src.template_name}
+          </Link>
+        </td>
+      </tr>
+      {src.items.map((item, idx) => (
+        <AuditQuestionRow
+          key={`${src.key}-${item.item_id}`}
+          itemId={item.item_id}
+          question={item.question}
+          weight={item.weight}
+          isCritical={item.is_critical}
+          itemNo={idx + 1}
+        />
+      ))}
+    </>
+  );
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

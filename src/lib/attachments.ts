@@ -17,6 +17,8 @@ export const ALLOWED_ATTACHMENT_MIMES = new Set([
   // Excel
   "application/vnd.ms-excel",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel.sheet.binary.macroEnabled.12", // .xlsb
+  "application/vnd.oasis.opendocument.spreadsheet", // .ods
   // PowerPoint
   "application/vnd.ms-powerpoint",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -24,6 +26,30 @@ export const ALLOWED_ATTACHMENT_MIMES = new Set([
   "text/plain",
   "text/csv",
 ]);
+
+/**
+ * Spreadsheet extensions accepted when the browser sends no usable type —
+ * common for .xlsb / .ods / .csv, which many machines report as "" or
+ * application/octet-stream. Only these extensions get the fallback; every
+ * other file must still carry an allowed type.
+ */
+const SPREADSHEET_MIME_BY_EXTENSION: Record<string, string> = {
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xls: "application/vnd.ms-excel",
+  xlsb: "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+  ods: "application/vnd.oasis.opendocument.spreadsheet",
+  csv: "text/csv",
+};
+
+/** The stored type for an upload, or null when it isn't allowed. */
+export function resolveAttachmentMime(name: string, type: string): string | null {
+  if (ALLOWED_ATTACHMENT_MIMES.has(type)) return type;
+  if (type === "" || type === "application/octet-stream") {
+    const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+    return SPREADSHEET_MIME_BY_EXTENSION[ext] ?? null;
+  }
+  return null;
+}
 
 export type ExtractedFile = {
   dataUrl: string;
@@ -49,7 +75,8 @@ export async function extractAttachment(
       `File is too large. Max ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB.`
     );
   }
-  if (!ALLOWED_ATTACHMENT_MIMES.has(entry.type)) {
+  const mime = resolveAttachmentMime(entry.name, entry.type);
+  if (!mime) {
     throw new Error(
       `Unsupported file type "${entry.type || "unknown"}". ` +
         `Allowed: PDF, Word, Excel, PowerPoint, image, text, CSV.`
@@ -57,9 +84,9 @@ export async function extractAttachment(
   }
   const buffer = Buffer.from(await entry.arrayBuffer());
   return {
-    dataUrl: `data:${entry.type};base64,${buffer.toString("base64")}`,
+    dataUrl: `data:${mime};base64,${buffer.toString("base64")}`,
     name: entry.name || "attachment",
-    mime: entry.type,
+    mime,
   };
 }
 
@@ -98,17 +125,18 @@ export async function extractAttachments(
         )} MB per file.`
       );
     }
-    if (!ALLOWED_ATTACHMENT_MIMES.has(entry.type)) {
+    const mime = resolveAttachmentMime(entry.name, entry.type);
+    if (!mime) {
       throw new Error(
         `"${entry.name}" has unsupported type "${entry.type || "unknown"}". ` +
-          `Allowed: PDF, Word, Excel, PowerPoint, image, text, CSV.`
+          `Allowed: PDF, Word, Excel (.xlsx, .xls, .xlsb, .ods), PowerPoint, image, text, CSV.`
       );
     }
     const buffer = Buffer.from(await entry.arrayBuffer());
     out.push({
-      dataUrl: `data:${entry.type};base64,${buffer.toString("base64")}`,
+      dataUrl: `data:${mime};base64,${buffer.toString("base64")}`,
       name: entry.name || "attachment",
-      mime: entry.type,
+      mime,
       size: entry.size,
     });
   }

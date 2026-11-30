@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requirePermission, canEditSops } from "@/lib/auth/guard";
 import { linkChecklistToTestAction } from "@/features/links/actions";
@@ -113,6 +114,8 @@ export default async function CheckDetailPage({
           <Field label="Next due">{check.next_due_date ? new Date(check.next_due_date).toLocaleDateString() : "—"}</Field>
         </dl>
       </div>
+
+      <LinkedRecordsPanel kind="test" id={id} user={user} />
 
       {/* GRC details — procedure, evidence needed, method, performer/reviewer,
           pass/fail criteria, and the original auditor cadence label. Shown
