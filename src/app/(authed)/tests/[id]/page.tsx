@@ -1,4 +1,9 @@
 import Link from "next/link";
+import TestChecklists from "@/features/library/TestChecklists";
+import { listTestChecklists } from "@/features/library/testChecklistData";
+import { idParam, loadLibraryMap } from "@/features/library/mapping";
+import { PathTrail } from "@/features/shell/library";
+import { getScopedIds, getUserScope } from "@/lib/auth/access";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requirePermission, canEditSops } from "@/lib/auth/guard";
@@ -20,14 +25,28 @@ import {
 
 export default async function CheckDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ sop?: string; fw?: string }>;
 }) {
   const user = await requirePermission("grc.view");
   const { id: idStr } = await params;
   const id = Number(idStr);
   const check = await getCheck(id);
   if (!check) notFound();
+  // Same scope as the Tests list: a test under a control outside the user's
+  // domains is a 404, and inline question controls are limited the same way.
+  const scopedIds = await getScopedIds(await getUserScope(user.id, user));
+  if (scopedIds && (check.control_id === null || !scopedIds.controlIds.includes(check.control_id))) notFound();
+  const checklistSections = await listTestChecklists(id, scopedIds ? scopedIds.controlIds : null);
+
+  // The path the user took (SOP → Framework → Test). Honoured only when the
+  // framework really holds this test and the SOP is linked to it.
+  const sp = await searchParams;
+  const map = await loadLibraryMap(user);
+  const ctxFw = map.frameworks.find((f) => f.id === idParam(sp.fw) && f.tests.some((t) => t.id === id)) ?? null;
+  const ctxSop = ctxFw ? ctxFw.sops.find((s) => s.id === idParam(sp.sop)) ?? null : null;
   const [results, linkedItems] = await Promise.all([
     listCheckResults(id, 50),
     listLinkedChecklistItems(id),
@@ -73,6 +92,20 @@ export default async function CheckDetailPage({
       sessionLabel="Session"
       userLabel={user.displayName}
     >
+      <PathTrail
+        items={[
+          ...(ctxSop
+            ? [{ label: `${ctxSop.code ? `${ctxSop.code} ` : ""}${ctxSop.title}`, href: `/sops/${ctxSop.id}?tab=frameworks` }]
+            : []),
+          ...(ctxFw
+            ? [{ label: ctxFw.name, href: `/frameworks/${ctxFw.id}${ctxSop ? `?sop=${ctxSop.id}` : ""}` }]
+            : lineage?.framework_id
+              ? [{ label: lineage.framework_name ?? "Framework", href: `/frameworks/${lineage.framework_id}` }]
+              : [{ label: "Tests", href: "/tests" }]),
+          { label: check.name },
+        ]}
+      />
+
       {/* Header */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-4">
         <div className="flex items-center gap-3 mb-2">
@@ -98,8 +131,11 @@ export default async function CheckDetailPage({
               <Link href={`/frameworks/${lineage.framework_id}`} className="text-brand-700 hover:underline">{lineage.framework_name}</Link>
             ) : "—"}
           </Field>
-          {/* Control is intentionally NOT shown here (user spec: on a
-              test, max the framework and domain). */}
+          <Field label="Control">
+            {check.control_id && check.control_name ? (
+              <Link href={`/controls/${check.control_id}`} className="text-brand-700 hover:underline">{check.control_name}</Link>
+            ) : "—"}
+          </Field>
           <Field label="Checklist">
             {check.checklist_template_id ? (
               <Link
@@ -114,6 +150,8 @@ export default async function CheckDetailPage({
           <Field label="Next due">{check.next_due_date ? new Date(check.next_due_date).toLocaleDateString() : "—"}</Field>
         </dl>
       </div>
+
+      <TestChecklists checklists={checklistSections} />
 
       <LinkedRecordsPanel kind="test" id={id} user={user} />
 
@@ -234,99 +272,6 @@ export default async function CheckDetailPage({
             🔗 Link checklist
           </button>
         </form>
-      )}
-
-      {/* Linked checklists — each checklist is a dropdown; clicking it
-          expands its questions inline (user spec: questions appear only
-          on click, no separate page navigation). */}
-      {linkedItems.length > 0 && (
-        <div className="mb-3">
-          <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2 px-1">
-            Linked checklists (
-            {new Set(linkedItems.map((i) => i.template_id)).size})
-          </h3>
-          <div className="space-y-2">
-            {linkedItems
-              .filter(
-                (item, idx) =>
-                  idx === 0 ||
-                  linkedItems[idx - 1].template_id !== item.template_id
-              )
-              .map((tpl) => {
-                const group = linkedItems.filter(
-                  (i) => i.template_id === tpl.template_id
-                );
-                const critical = group.filter((i) => i.is_critical).length;
-                const totalWeight = group.reduce(
-                  (s, i) => s + Number(i.weight ?? 0),
-                  0
-                );
-                return (
-                  <details
-                    key={tpl.template_id}
-                    className="group bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden"
-                  >
-                    <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 flex-wrap hover:bg-gray-50">
-                      <span className="transition-transform group-open:rotate-90 text-gray-400 shrink-0">▶</span>
-                      {tpl.template_code && (
-                        <span className="font-mono text-xs text-brand-800 bg-brand-50 border border-brand-200 px-2 py-0.5 rounded whitespace-nowrap">
-                          {tpl.template_code}
-                        </span>
-                      )}
-                      <span className="text-sm font-medium text-gray-900">
-                        {tpl.template_name.replace(/ checklist$/i, "")}
-                      </span>
-                      <span className="ml-auto flex items-center gap-3 text-xs text-gray-500">
-                        <span>{group.length} question{group.length === 1 ? "" : "s"}</span>
-                        {critical > 0 && (
-                          <span className="text-red-600 font-semibold">{critical} critical</span>
-                        )}
-                        <span>weight {totalWeight}</span>
-                      </span>
-                    </summary>
-                    <div className="border-t border-gray-100">
-                      <table className="w-full text-sm">
-                        <thead className="bg-gray-50 text-gray-600 text-xs uppercase tracking-wider">
-                          <tr>
-                            <th className="text-left px-4 py-2 font-medium w-14">#</th>
-                            <th className="text-left px-4 py-2 font-medium">Question</th>
-                            <th className="text-right px-4 py-2 font-medium w-20">Weight</th>
-                            <th className="text-right px-4 py-2 font-medium w-24">Critical?</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {group.map((q, idx) => (
-                            <tr key={q.item_id} className="border-t border-gray-100">
-                              <td className="px-4 py-2 text-xs text-gray-400 tabular-nums">{idx + 1}</td>
-                              <td className="px-4 py-2 text-gray-900">{q.question}</td>
-                              <td className="px-4 py-2 text-right text-gray-600 tabular-nums">×{q.weight}</td>
-                              <td className="px-4 py-2 text-right">
-                                {q.is_critical ? (
-                                  <span className="inline-flex items-center px-2 py-0.5 text-xs font-medium bg-red-50 text-red-700 border border-red-200 rounded">
-                                    Critical
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-gray-400">—</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                      <div className="px-4 py-2 bg-gray-50/60 border-t border-gray-100 text-right">
-                        <Link
-                          href={`/checklists/templates/${tpl.template_id}`}
-                          className="text-xs text-brand-700 hover:underline"
-                        >
-                          Open full checklist →
-                        </Link>
-                      </div>
-                    </div>
-                  </details>
-                );
-              })}
-          </div>
-        </div>
       )}
 
       {/* Record new result — collapsed by default (native <details>) so the

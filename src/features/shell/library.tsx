@@ -239,3 +239,24 @@ export function RecordHeader({
     </section>
   );
 }
+
+/**
+ * The path the user took to reach a shared record (SOP → Framework → Test),
+ * so "back" goes where they came from rather than to a default parent.
+ */
+export function PathTrail({ items }: { items: { label: string; href?: string }[] }) {
+  return (
+    <nav aria-label="You came from" className="flex flex-wrap items-center gap-1.5 text-sm mb-3">
+      {items.map((it, i) => (
+        <span key={i} className="flex items-center gap-1.5 min-w-0">
+          {i > 0 && <span className="text-gray-300" aria-hidden="true">›</span>}
+          {it.href ? (
+            <Link href={it.href} className="text-brand-700 hover:underline truncate max-w-[320px]">{it.label}</Link>
+          ) : (
+            <span className="text-gray-700 truncate max-w-[320px]" aria-current="page">{it.label}</span>
+          )}
+        </span>
+      ))}
+    </nav>
+  );
+}
