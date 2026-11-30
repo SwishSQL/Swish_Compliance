@@ -5,6 +5,28 @@ import EmptyState from "@/features/shell/EmptyState";
 import { queryAll, queryOne } from "@/lib/db";
 import { openAuditFindingsSql, listControlRates } from "@/features/controls/repository";
 import { combineRates } from "@/features/controls/types";
+import {
+  BAND_ATTENTION_MIN,
+  BAND_HEALTHY_MIN,
+  BAND_LABEL,
+  bandFor,
+  complianceHealth,
+  doneAuditSql,
+  kpiCountSql,
+  kpiHref,
+  openCapaSql,
+  rankBrands,
+  ratio,
+  resolveAuditWindow,
+  sopInReviewSql,
+  type AuditWindow,
+  type BrandScore,
+  type HealthBand,
+  type HealthComponent,
+} from "@/features/reports/metrics";
+import { SOP_STATUS_LABEL, type SopStatus } from "@/features/sops/types";
+import { CAPA_STATUS_LABEL, type CapaStatus } from "@/features/capa/types";
+import { FINDING_THRESHOLD_PERCENT } from "@/features/audits/types";
 
 /* ────────────────────────────────────────────────────────────────── */
 /*  Server-side data layer                                            */
@@ -17,8 +39,8 @@ type Overview = {
   total_audits: number;
   audits_this_week: number;
   audits_last_week: number;
-  avg_score: string | null;
-  avg_score_last_30: string | null;
+  scored_audits: number;
+  avg_score: number | null;
   total_capas: number;
   open_capas: number;
   closed_capas: number;
@@ -29,6 +51,7 @@ type Overview = {
   passing_checks: number;
   total_controls: number;
   healthy_controls: number;
+  at_risk_controls: number;
   failing_controls: number;
   total_frameworks: number;
   active_frameworks: number;
@@ -36,9 +59,22 @@ type Overview = {
   total_users: number;
 };
 
-type DailyAudit = { day: string; audits: number; avg_score: string };
+type WindowStats = {
+  audits: number;
+  avg_score: number | null;
+  healthy: number;
+  attention: number;
+  at_risk: number;
+};
+type WindowAudit = {
+  id: number;
+  day: string;
+  score: number;
+  department_name: string | null;
+  brand_name: string | null;
+  critical_failed: number;
+};
 type StatusBreakdown = { label: string; n: number };
-type BrandRow = { brand_name: string | null; audits: number; avg_score: string | null; critical: number };
 type ControlRisk = { id: number; name: string; code: string | null; open_capas: number; health_status: string };
 type ActivityRow = {
   action: string;
@@ -54,6 +90,9 @@ type FrameworkRow = {
   is_active: boolean;
   total_controls: number;
   healthy_controls: number;
+  at_risk_controls: number;
+  failing_controls: number;
+  unknown_controls: number;
 };
 type ChecklistUsage = {
   id: number;
@@ -62,49 +101,55 @@ type ChecklistUsage = {
   audit_count: number;
 };
 
-export default async function ReportsPage() {
+/** Audits drawn in the activity chart (most recent in the window). */
+const CHART_AUDIT_LIMIT = 60;
+
+export default async function ReportsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ range?: string; from?: string; to?: string }>;
+}) {
   const user = await requirePermission("records.view_all");
+  const sp = await searchParams;
+  const auditWindow = resolveAuditWindow(sp, new Date().toISOString().slice(0, 10));
 
   /* ── Headline counts ──────────────────────────────────────────── */
+  // The six KPI totals come from features/reports/metrics.ts — the same
+  // definitions the drill-down page lists with.
   const overview = await queryOne<Overview>(
     `SELECT
-       (SELECT COUNT(*) FROM sops)                                                   AS total_sops,
+       ${kpiCountSql("total_sops")}                                                  AS total_sops,
        (SELECT COUNT(*) FROM sops WHERE status = 'approved')                         AS approved_sops,
-       (SELECT COUNT(*) FROM sops
-         WHERE status IN ('pending_compliance','pending_business_excellence','pending_ceo',
-                          'returned_to_dm','returned_to_compliance','returned_to_be')) AS pending_sops,
+       (SELECT COUNT(*) FROM sops s WHERE ${sopInReviewSql("s")})                    AS pending_sops,
 
-       (SELECT COUNT(*) FROM audits WHERE status IN ('submitted','closed'))          AS total_audits,
-       (SELECT COUNT(*) FROM audits
-         WHERE status IN ('submitted','closed')
-           AND submitted_at >= DATEADD(day, -7, SYSUTCDATETIME()))                   AS audits_this_week,
-       (SELECT COUNT(*) FROM audits
-         WHERE status IN ('submitted','closed')
-           AND submitted_at >= DATEADD(day, -14, SYSUTCDATETIME())
-           AND submitted_at <  DATEADD(day, -7, SYSUTCDATETIME()))                   AS audits_last_week,
-       (SELECT CAST(CAST(ROUND(AVG(CAST(score AS DECIMAL(18,4))), 1) AS DECIMAL(18,1)) AS NVARCHAR(40))
-          FROM audits WHERE score IS NOT NULL)                                       AS avg_score,
-       (SELECT CAST(CAST(ROUND(AVG(CAST(score AS DECIMAL(18,4))), 1) AS DECIMAL(18,1)) AS NVARCHAR(40))
-          FROM audits
-         WHERE score IS NOT NULL AND submitted_at >= DATEADD(day, -30, SYSUTCDATETIME())) AS avg_score_last_30,
+       ${kpiCountSql("audits_done")}                                                 AS total_audits,
+       (SELECT COUNT(*) FROM audits a
+         WHERE ${doneAuditSql("a")}
+           AND a.submitted_at >= DATEADD(day, -7, SYSUTCDATETIME()))                 AS audits_this_week,
+       (SELECT COUNT(*) FROM audits a
+         WHERE ${doneAuditSql("a")}
+           AND a.submitted_at >= DATEADD(day, -14, SYSUTCDATETIME())
+           AND a.submitted_at <  DATEADD(day, -7, SYSUTCDATETIME()))                 AS audits_last_week,
+       (SELECT COUNT(*) FROM audits a
+         WHERE ${doneAuditSql("a")} AND a.score IS NOT NULL)                         AS scored_audits,
+       (SELECT CAST(AVG(CAST(a.score AS DECIMAL(18,4))) AS FLOAT) FROM audits a
+         WHERE ${doneAuditSql("a")} AND a.score IS NOT NULL)                         AS avg_score,
 
        (SELECT COUNT(*) FROM corrective_actions)                                     AS total_capas,
-       (SELECT COUNT(*) FROM corrective_actions
-         WHERE status IN ('open','assigned','in_progress','pending_manager_review','pending_compliance_verification','returned','submitted'))                         AS open_capas,
+       ${kpiCountSql("open_capas")}                                                  AS open_capas,
        (SELECT COUNT(*) FROM corrective_actions WHERE status = 'closed')             AS closed_capas,
-       (SELECT COUNT(*) FROM corrective_actions
-         WHERE due_date < CAST(SYSUTCDATETIME() AS DATE)
-           AND status IN ('open','assigned','in_progress','pending_manager_review','pending_compliance_verification','returned','submitted'))                         AS overdue_capas,
+       ${kpiCountSql("overdue_capas")}                                               AS overdue_capas,
        (SELECT COUNT(*) FROM corrective_actions
          WHERE created_at >= DATEADD(day, -7, SYSUTCDATETIME()))                     AS capas_this_week,
 
        (SELECT COUNT(*) FROM checks WHERE is_active = 1)                             AS total_checks,
-       (SELECT COUNT(*) FROM checks WHERE last_status = 'failing')                   AS failing_checks,
-       (SELECT COUNT(*) FROM checks WHERE last_status = 'passing')                   AS passing_checks,
+       ${kpiCountSql("failing_tests")}                                               AS failing_checks,
+       (SELECT COUNT(*) FROM checks WHERE is_active = 1 AND last_status = 'passing') AS passing_checks,
 
-       (SELECT COUNT(*) FROM controls WHERE is_active = 1)                           AS total_controls,
-       (SELECT COUNT(*) FROM controls WHERE health_status = 'healthy')               AS healthy_controls,
-       (SELECT COUNT(*) FROM controls WHERE health_status = 'failing')               AS failing_controls,
+       ${kpiCountSql("controls")}                                                    AS total_controls,
+       (SELECT COUNT(*) FROM controls WHERE is_active = 1 AND health_status = 'healthy') AS healthy_controls,
+       (SELECT COUNT(*) FROM controls WHERE is_active = 1 AND health_status = 'at_risk') AS at_risk_controls,
+       (SELECT COUNT(*) FROM controls WHERE is_active = 1 AND health_status = 'failing') AS failing_controls,
 
        (SELECT COUNT(*) FROM frameworks)                                             AS total_frameworks,
        (SELECT COUNT(*) FROM frameworks WHERE is_active = 1)                         AS active_frameworks,
@@ -113,94 +158,102 @@ export default async function ReportsPage() {
        (SELECT COUNT(*) FROM users WHERE is_active = 1)                              AS total_users`
   );
 
-  /* ── 30-day audit activity (one row per day, padded with zeros) ── */
-  const dailyAudits = await queryAll<DailyAudit>(
-    `WITH days AS (
-       SELECT 29 AS n, DATEADD(day, -29, CAST(SYSUTCDATETIME() AS DATE)) AS d
-       UNION ALL
-       SELECT n - 1, DATEADD(day, 1, d) FROM days WHERE n > 0
-     )
-     SELECT
-       CONVERT(NVARCHAR(10), d.d, 23)                                    AS day,
-       COUNT(a.id)                                                       AS audits,
-       COALESCE(CAST(CAST(ROUND(AVG(CAST(a.score AS DECIMAL(18,4))), 1) AS DECIMAL(18,1)) AS NVARCHAR(40)), '0') AS avg_score
-     FROM days d
-     LEFT JOIN audits a
-       ON CAST(a.submitted_at AS DATE) = d.d
-      AND a.status IN ('submitted','closed')
-      AND a.score IS NOT NULL
-     GROUP BY d.d
-     ORDER BY d.d ASC`
+  /* ── Audit activity in the selected window ────────────────────── */
+  // Window = UTC day the audit was submitted, both ends inclusive. NULL
+  // bounds are open-ended; the CASTs keep SQL Server from guessing the
+  // type of a NULL parameter.
+  const windowWhere = `${doneAuditSql("a")} AND a.score IS NOT NULL
+       AND (CAST($1 AS DATE) IS NULL OR CAST(a.submitted_at AS DATE) >= CAST($1 AS DATE))
+       AND (CAST($2 AS DATE) IS NULL OR CAST(a.submitted_at AS DATE) <= CAST($2 AS DATE))`;
+  const windowParams = [auditWindow.from, auditWindow.to];
+  const windowStats = await queryOne<WindowStats>(
+    `SELECT COUNT(*) AS audits,
+            CAST(AVG(CAST(a.score AS DECIMAL(18,4))) AS FLOAT) AS avg_score,
+            COALESCE(SUM(CASE WHEN a.score >= ${BAND_HEALTHY_MIN} THEN 1 ELSE 0 END), 0) AS healthy,
+            COALESCE(SUM(CASE WHEN a.score < ${BAND_HEALTHY_MIN} AND a.score >= ${BAND_ATTENTION_MIN} THEN 1 ELSE 0 END), 0) AS attention,
+            COALESCE(SUM(CASE WHEN a.score < ${BAND_ATTENTION_MIN} THEN 1 ELSE 0 END), 0) AS at_risk
+     FROM audits a
+     WHERE ${windowWhere}`,
+    windowParams
+  );
+  const windowAudits = await queryAll<WindowAudit>(
+    `SELECT TOP (${CHART_AUDIT_LIMIT})
+            a.id,
+            CONVERT(NVARCHAR(10), CAST(a.submitted_at AS DATE), 23) AS day,
+            CAST(a.score AS FLOAT) AS score,
+            d.name AS department_name, b.name AS brand_name, a.critical_failed
+     FROM audits a
+     LEFT JOIN departments d ON d.id = a.department_id
+     LEFT JOIN brands b ON b.id = a.brand_id
+     WHERE ${windowWhere}
+     ORDER BY a.submitted_at DESC, a.id DESC`,
+    windowParams
   );
 
   /* ── SOP status breakdown ─────────────────────────────────────── */
-  // INITCAP has no T-SQL equivalent: unmapped statuses come back with a
-  // NULL label and are title-cased in JS (see initcap below).
-  const sopByStatus = (await queryAll<StatusBreakdown & { status: string }>(
-    `SELECT
-       status,
-       CASE status
-         WHEN 'draft'                       THEN 'Draft'
-         WHEN 'pending_compliance'          THEN 'Pending Compliance'
-         WHEN 'pending_business_excellence' THEN 'Pending BE'
-         WHEN 'pending_ceo'                 THEN 'Pending CEO'
-         WHEN 'returned_to_dm'              THEN 'Returned → DM'
-         WHEN 'returned_to_compliance'      THEN 'Returned → Compliance'
-         WHEN 'returned_to_be'              THEN 'Returned → BE'
-         WHEN 'approved'                    THEN 'Approved'
-         WHEN 'archived'                    THEN 'Archived'
-       END AS label,
-       COUNT(*) AS n
-     FROM sops
-     GROUP BY status
-     ORDER BY n DESC`
-  )).map((r) => ({ label: r.label ?? initcap(r.status.replace(/_/g, " ")), n: r.n }));
+  const sopByStatus = (
+    await queryAll<{ status: string; n: number }>(
+      `SELECT status, COUNT(*) AS n FROM sops GROUP BY status ORDER BY n DESC, status`
+    )
+  ).map((r) => ({
+    label: SOP_STATUS_LABEL[r.status as SopStatus] ?? initcap(r.status.replace(/_/g, " ")),
+    n: r.n,
+  }));
 
-  /* ── CAPA by severity (open only) ─────────────────────────────── */
-  const capaBySeverity = (await queryAll<{ severity: string; n: number }>(
-    `SELECT severity, COUNT(*) AS n
-     FROM corrective_actions
-     WHERE status NOT IN ('closed','rejected')
-     GROUP BY severity
-     ORDER BY
-       CASE severity
-         WHEN 'critical' THEN 1
-         WHEN 'high' THEN 2
-         WHEN 'medium' THEN 3
-         WHEN 'low' THEN 4
-         ELSE 5
-       END`
-  )).map((r) => ({ label: initcap(r.severity), n: r.n }));
+  /* ── CAPA by severity (open only — same "open" as the KPI) ────── */
+  const capaBySeverity = (
+    await queryAll<{ severity: string; n: number }>(
+      `SELECT ca.severity, COUNT(*) AS n
+       FROM corrective_actions ca
+       WHERE ${openCapaSql("ca")}
+       GROUP BY ca.severity
+       ORDER BY
+         CASE ca.severity
+           WHEN 'critical' THEN 1
+           WHEN 'high' THEN 2
+           WHEN 'medium' THEN 3
+           WHEN 'low' THEN 4
+           ELSE 5
+         END`
+    )
+  ).map((r) => ({ label: initcap(r.severity), n: r.n }));
 
   /* ── CAPA by status (all) ─────────────────────────────────────── */
-  const capaByStatus = (await queryAll<{ status: string; n: number }>(
-    `SELECT status, COUNT(*) AS n
-     FROM corrective_actions GROUP BY status ORDER BY n DESC`
-  )).map((r) => ({ label: initcap(r.status.replace(/_/g, " ")), n: r.n }));
+  const capaByStatus = (
+    await queryAll<{ status: string; n: number }>(
+      `SELECT status, COUNT(*) AS n
+       FROM corrective_actions GROUP BY status ORDER BY n DESC, status`
+    )
+  ).map((r) => ({
+    label: CAPA_STATUS_LABEL[r.status as CapaStatus] ?? initcap(r.status.replace(/_/g, " ")),
+    n: r.n,
+  }));
 
   /* ── Audit score per brand ────────────────────────────────────── */
-  const byBrand = await queryAll<BrandRow>(
+  // Audits with no brand form one "Unassigned" row (brand_id NULL): shown
+  // in the table, left out of both rankings.
+  const byBrand = await queryAll<BrandScore>(
     `SELECT
+       b.id   AS brand_id,
        b.name AS brand_name,
-       COUNT(*)                                     AS audits,
-       CAST(CAST(ROUND(AVG(CAST(a.score AS DECIMAL(18,4))), 1) AS DECIMAL(18,1)) AS NVARCHAR(40)) AS avg_score,
-       COALESCE(SUM(a.critical_failed),0)           AS critical
+       COUNT(*)                                            AS audits,
+       CAST(AVG(CAST(a.score AS DECIMAL(18,4))) AS FLOAT)  AS avg_score,
+       COALESCE(SUM(a.critical_failed), 0)                 AS critical
      FROM audits a
      LEFT JOIN brands b ON b.id = a.brand_id
-     WHERE a.status IN ('submitted','closed') AND a.score IS NOT NULL
-     GROUP BY b.name
-     ORDER BY AVG(CAST(a.score AS DECIMAL(18,4))) DESC`
+     WHERE ${doneAuditSql("a")} AND a.score IS NOT NULL
+     GROUP BY b.id, b.name
+     ORDER BY CASE WHEN b.id IS NULL THEN 1 ELSE 0 END,
+              AVG(CAST(a.score AS DECIMAL(18,4))) DESC, b.name`
   );
-
-  const topBrands = byBrand.slice(0, 5);
-  const bottomBrands = [...byBrand].reverse().slice(0, 5);
+  const { strongest: topBrands, attention: bottomBrands } = rankBrands(byBrand);
 
   /* ── Top controls needing attention ───────────────────────────── */
   const topFailingControls = await queryAll<ControlRisk>(
     `SELECT TOP (8) c.id, c.name, c.code, c.health_status,
        (SELECT COUNT(*) FROM corrective_actions ca
         JOIN control_links cl ON cl.entity_type = 'capa' AND cl.entity_id = ca.id
-        WHERE cl.control_id = c.id AND ca.status IN ('open','assigned','in_progress','pending_manager_review','pending_compliance_verification','returned','submitted'))
+        WHERE cl.control_id = c.id AND ${openCapaSql("ca")})
        + ${openAuditFindingsSql("c.id")} AS open_capas
      FROM controls c
      WHERE c.is_active = 1 AND c.health_status IN ('failing','at_risk')
@@ -223,45 +276,80 @@ export default async function ReportsPage() {
 
   /* ── Framework coverage ───────────────────────────────────────── */
   const frameworks = await queryAll<FrameworkRow>(
-    `SELECT TOP (8) f.id, f.name, f.category, f.is_active,
+    `SELECT TOP (12) f.id, f.name, f.category, f.is_active,
        COUNT(c.id)                                                               AS total_controls,
-       COALESCE(SUM(CASE WHEN c.health_status = 'healthy' THEN 1 ELSE 0 END), 0) AS healthy_controls
+       COALESCE(SUM(CASE WHEN c.health_status = 'healthy' THEN 1 ELSE 0 END), 0) AS healthy_controls,
+       COALESCE(SUM(CASE WHEN c.health_status = 'at_risk' THEN 1 ELSE 0 END), 0) AS at_risk_controls,
+       COALESCE(SUM(CASE WHEN c.health_status = 'failing' THEN 1 ELSE 0 END), 0) AS failing_controls,
+       COALESCE(SUM(CASE WHEN c.id IS NOT NULL
+                          AND c.health_status NOT IN ('healthy','at_risk','failing')
+                         THEN 1 ELSE 0 END), 0)                                  AS unknown_controls
      FROM frameworks f
      LEFT JOIN controls c ON c.framework_id = f.id AND c.is_active = 1
      GROUP BY f.id, f.name, f.category, f.is_active
      ORDER BY f.is_active DESC, total_controls DESC, f.name`
   );
 
-  /* ── Checklist usage (by audit count) ─────────────────────────── */
+  /* ── Checklist usage — completed audits that actually used it ──── */
+  // An audit "uses" a checklist when one of its tests asks a question
+  // from it (or, for older audits, when it was created from the template).
   const checklistUsage = await queryAll<ChecklistUsage>(
-    `SELECT TOP (6) t.id, t.name, t.category,
-       (SELECT COUNT(*) FROM audits a WHERE a.template_id = t.id) AS audit_count
+    `SELECT TOP (6) t.id, t.name, t.category, u.audit_count
      FROM checklist_templates t
-     WHERE t.is_active = 1
-     ORDER BY audit_count DESC, t.name ASC`
+     CROSS APPLY (
+       SELECT COUNT(*) AS audit_count
+       FROM audits a
+       WHERE ${doneAuditSql("a")}
+         AND (a.template_id = t.id
+              OR EXISTS (
+                SELECT 1
+                FROM audit_tests at
+                JOIN check_checklist_items cci ON cci.check_id = at.check_id
+                JOIN checklist_items i ON i.id = cci.checklist_item_id
+                WHERE at.audit_id = a.id AND i.template_id = t.id))
+     ) u
+     WHERE u.audit_count > 0
+     ORDER BY u.audit_count DESC, t.name ASC`
   );
 
-  /* ── Computed composites ──────────────────────────────────────── */
-  const approvedRate = pct(overview?.approved_sops, overview?.total_sops);
-  const closureRate = pct(overview?.closed_capas, overview?.total_capas);
-  // Control health = the Overall success score across every audited control:
-  // Yes ÷ (Yes + No), with N/A left out of the denominator. Its complement is
-  // the failure rate (the "No" answers), which is what drives failed controls.
-  const controlHealthRate =
-    overallRates.score !== null ? Math.round(overallRates.score) : 0;
-  const auditPassRate = overview?.avg_score ? Number(overview.avg_score) : 0;
+  /* ── Compliance Health ────────────────────────────────────────── */
+  const o = overview;
+  const components: HealthComponent[] = [
+    {
+      key: "sop_approval",
+      label: "SOP Approval",
+      value: ratio(o?.approved_sops, o?.total_sops),
+      basis: `${o?.approved_sops ?? 0} approved of ${o?.total_sops ?? 0} SOPs`,
+      rule: "Approved SOPs ÷ all SOP records in any status (drafts, revisions, rejected and archived included).",
+    },
+    {
+      key: "audit_average",
+      label: "Audit Average",
+      value: o?.avg_score ?? null,
+      basis: `${o?.scored_audits ?? 0} scored audit${o?.scored_audits === 1 ? "" : "s"}`,
+      rule: "Mean overall score of every submitted or closed audit. Each audit's score is its weighted question compliance, set when it is submitted.",
+    },
+    {
+      key: "control_health",
+      label: "Control Health",
+      value: overallRates.score,
+      basis:
+        overallRates.questions > 0
+          ? `${overallRates.questions} audited answer${overallRates.questions === 1 ? "" : "s"} · ${o?.failing_controls ?? 0} failing control${o?.failing_controls === 1 ? "" : "s"}`
+          : "no control audited yet",
+      rule: "Yes ÷ (Yes + No) pooled over every answer recorded against a control's tests in submitted or closed audits. N/A is left out.",
+    },
+    {
+      key: "capa_closure",
+      label: "CAPA Closure",
+      value: ratio(o?.closed_capas, o?.total_capas),
+      basis: `${o?.closed_capas ?? 0} closed of ${o?.total_capas ?? 0} CAPAs`,
+      rule: "CAPAs in status Closed ÷ all CAPAs ever raised.",
+    },
+  ];
+  const health = complianceHealth(components);
 
-  // Composite "compliance health" = simple average of the four percentages.
-  const counted = [approvedRate, closureRate, controlHealthRate, auditPassRate].filter(
-    (x) => Number.isFinite(x) && x > 0
-  );
-  const complianceHealth =
-    counted.length > 0
-      ? Math.round(counted.reduce((a, b) => a + b, 0) / counted.length)
-      : 0;
-
-  const auditsTrend =
-    (overview?.audits_this_week ?? 0) - (overview?.audits_last_week ?? 0);
+  const auditsTrend = (o?.audits_this_week ?? 0) - (o?.audits_last_week ?? 0);
 
   return (
     <Workspace
@@ -271,7 +359,7 @@ export default async function ReportsPage() {
       userLabel={user.displayName}
     >
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  HERO — Compliance Health                                    */}
+      {/*  1. HERO — Compliance Health                                 */}
       {/* ──────────────────────────────────────────────────────────── */}
       <section className="relative overflow-hidden rounded-3xl border border-emerald-700/30 dark:border-white/10 bg-gradient-to-br from-[#10523a] via-[#0d4730] to-[#0a3a28] dark:from-[#1a1a1a] dark:via-[#141414] dark:to-[#0d0d0d] text-white p-6 md:p-8 mb-6 shadow-xl">
         {/* Decorative orbs */}
@@ -279,158 +367,204 @@ export default async function ReportsPage() {
         <div className="absolute -bottom-24 -left-24 w-72 h-72 rounded-full bg-brand-500/10 blur-3xl pointer-events-none" />
 
         <div className="relative grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-6 items-center">
-          {/* Left — big composite score */}
+          {/* Left — overall score */}
           <div>
             <div className="text-[10px] uppercase tracking-[0.3em] font-semibold text-emerald-300/80 mb-3">
               Compliance Health
             </div>
             <div className="flex items-end gap-3 mb-4">
               <div className="text-7xl md:text-8xl font-black tracking-tighter leading-none bg-gradient-to-b from-white to-emerald-200/80 bg-clip-text text-transparent">
-                {complianceHealth}
+                {health.score === null ? "—" : Math.round(health.score)}
               </div>
-              <div className="text-3xl font-light text-emerald-300/70 pb-3">%</div>
+              {health.score !== null && (
+                <div className="text-3xl font-light text-emerald-300/70 pb-3">%</div>
+              )}
               <div
-                className={`mb-3 px-2.5 py-1 rounded-full text-[10px] uppercase tracking-wider font-semibold ${
-                  complianceHealth >= 80
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
-                    : complianceHealth >= 60
-                      ? "bg-amber-500/20 text-amber-300 border border-amber-400/30"
-                      : "bg-red-500/20 text-red-300 border border-red-400/30"
-                }`}
+                className={`mb-3 px-2.5 py-1 rounded-full text-[10px] uppercase tracking-wider font-semibold ${HERO_BAND_TONE[health.band]}`}
               >
-                {complianceHealth >= 80 ? "Strong" : complianceHealth >= 60 ? "Watch" : "At risk"}
+                {BAND_LABEL[health.band]}
               </div>
             </div>
-            <p className="text-sm text-emerald-100/70 max-w-md leading-relaxed">
-              A weighted blend of SOP approvals, audit performance, control health and CAPA closure.
-              The single number you watch month-to-month.
+            <p className="text-sm text-emerald-100/80 max-w-md leading-relaxed">
+              {health.counted === 4
+                ? "The average of SOP Approval, Audit Average, Control Health and CAPA Closure, each counting 25%."
+                : health.counted === 0
+                  ? "No component has data yet, so there is no overall score."
+                  : `The average of the ${health.counted} component${health.counted === 1 ? "" : "s"} that have data. Components with nothing to measure yet are left out.`}
             </p>
           </div>
 
-          {/* Right — 4 sub-scores */}
+          {/* Right — the four components */}
           <div className="grid grid-cols-2 gap-3">
-            <HeroMetric label="SOPs approved" value={`${approvedRate}%`} caption={`${overview?.approved_sops ?? 0} / ${overview?.total_sops ?? 0}`} />
-            <HeroMetric label="Audit avg" value={`${auditPassRate || 0}%`} caption={`${overview?.total_audits ?? 0} audits`} />
-            <HeroMetric label="Control health" value={`${controlHealthRate}%`} caption={overallRates.questions > 0 ? `${Math.round(overallRates.failure)}% failure (No) · ${overview?.failing_controls ?? 0} failing` : "not audited yet"} />
-            <HeroMetric label="CAPA closure" value={`${closureRate}%`} caption={`${overview?.closed_capas ?? 0} closed`} />
+            {components.map((c) => (
+              <HeroMetric
+                key={c.key}
+                label={c.label}
+                value={c.value === null ? "No data" : `${fmt1(c.value)}%`}
+                caption={c.basis}
+              />
+            ))}
           </div>
         </div>
+
+        <details className="relative mt-5 pt-4 border-t border-white/10 group">
+          <summary className="cursor-pointer text-xs font-medium text-emerald-200 hover:text-white list-none inline-flex items-center gap-1.5">
+            <span className="group-open:rotate-90 transition-transform">▶</span>
+            How each number is calculated
+          </summary>
+          <dl className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 text-xs">
+            {components.map((c) => (
+              <div key={c.key}>
+                <dt className="font-semibold text-white">
+                  {c.label}
+                  <span className="font-normal text-emerald-200/70">
+                    {" "}
+                    ·{" "}
+                    {c.value === null
+                      ? "no data — not counted"
+                      : `${fmt1(c.value)}% · weight ${fmt1(health.weightPercent ?? 0)}%`}
+                  </span>
+                </dt>
+                <dd className="text-emerald-100/75 mt-0.5">
+                  {c.rule} <span className="text-emerald-200/60">Now: {c.basis}.</span>
+                </dd>
+              </div>
+            ))}
+            <div className="md:col-span-2 text-emerald-100/75">
+              <span className="font-semibold text-white">Overall status: </span>
+              Healthy at {BAND_HEALTHY_MIN}% or above, Needs attention from {BAND_ATTENTION_MIN}%
+              to under {BAND_HEALTHY_MIN}%, At risk under {BAND_ATTENTION_MIN}%. A component at
+              0% still counts; only a component with nothing to measure is left out.
+            </div>
+          </dl>
+        </details>
       </section>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  KPI STRIP — small numbers across the system                 */}
+      {/*  2. KPI STRIP — each card opens the records it counts        */}
       {/* ──────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-6">
         <Kpi
+          href={kpiHref("total_sops")}
           icon="📋"
           label="Total SOPs"
-          value={overview?.total_sops ?? 0}
-          sub={overview?.pending_sops ? `${overview.pending_sops} in review` : "all reviewed"}
+          value={o?.total_sops ?? 0}
+          sub={o?.pending_sops ? `${o.pending_sops} in review` : "none in review"}
           tint="indigo"
         />
         <Kpi
+          href={kpiHref("audits_done")}
           icon="🔍"
           label="Audits done"
-          value={overview?.total_audits ?? 0}
-          sub={`${overview?.audits_this_week ?? 0} this week`}
+          value={o?.total_audits ?? 0}
+          sub={`${o?.audits_this_week ?? 0} in the last 7 days`}
           trend={auditsTrend}
           tint="emerald"
         />
         <Kpi
+          href={kpiHref("open_capas")}
           icon="⚠️"
           label="Open CAPAs"
-          value={overview?.open_capas ?? 0}
-          sub={`${overview?.capas_this_week ?? 0} new this wk`}
+          value={o?.open_capas ?? 0}
+          sub={`${o?.capas_this_week ?? 0} raised in the last 7 days`}
           tint="amber"
         />
         <Kpi
+          href={kpiHref("overdue_capas")}
           icon="🚨"
-          label="Overdue"
-          value={overview?.overdue_capas ?? 0}
-          sub="past due date"
-          tint={overview?.overdue_capas && overview.overdue_capas > 0 ? "red" : "slate"}
+          label="Overdue CAPAs"
+          value={o?.overdue_capas ?? 0}
+          sub="open and past due date"
+          tint={o?.overdue_capas && o.overdue_capas > 0 ? "red" : "slate"}
         />
         <Kpi
+          href={kpiHref("failing_tests")}
           icon="🧪"
           label="Failing tests"
-          value={overview?.failing_checks ?? 0}
-          sub={`${overview?.passing_checks ?? 0} passing`}
-          tint={overview?.failing_checks && overview.failing_checks > 0 ? "red" : "emerald"}
+          value={o?.failing_checks ?? 0}
+          sub={`${o?.passing_checks ?? 0} passing of ${o?.total_checks ?? 0} active`}
+          tint={o?.failing_checks && o.failing_checks > 0 ? "red" : "emerald"}
         />
         <Kpi
+          href={kpiHref("controls")}
           icon="🛡️"
           label="Controls"
-          value={overview?.total_controls ?? 0}
-          sub={`${overview?.failing_controls ?? 0} failing`}
+          value={o?.total_controls ?? 0}
+          sub={`${o?.failing_controls ?? 0} failing · ${o?.at_risk_controls ?? 0} at risk`}
           tint="slate"
         />
       </div>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  AUDIT ACTIVITY — 30-day bar chart                           */}
+      {/*  3. AUDIT ACTIVITY — date range, score bands, audit results  */}
       {/* ──────────────────────────────────────────────────────────── */}
-      <Section
-        title="Audit activity"
-        eyebrow="Last 30 days"
-        right={
-          <div className="text-xs text-gray-500">
-            Avg score last 30d:{" "}
-            <span className="font-semibold text-gray-800">
-              {overview?.avg_score_last_30 ?? "—"}%
-            </span>
-          </div>
-        }
-      >
-        <AuditBarChart data={dailyAudits} />
+      <Section title="Audit activity" eyebrow={`By submission date · ${auditWindow.label}`}>
+        <AuditActivity
+          auditWindow={auditWindow}
+          stats={windowStats ?? { audits: 0, avg_score: null, healthy: 0, attention: 0, at_risk: 0 }}
+          audits={windowAudits}
+        />
       </Section>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  CHARTS ROW — donuts + checklist usage                       */}
+      {/*  4. SOPs by status · Open CAPAs by severity · Top checklists */}
       {/* ──────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <ChartCard title="SOPs by status" eyebrow="Workflow snapshot">
           <Donut
             data={sopByStatus}
-            palette={["#10b981", "#f59e0b", "#6366f1", "#ec4899", "#a78bfa", "#64748b", "#0ea5e9"]}
+            palette={["#10b981", "#f59e0b", "#6366f1", "#ec4899", "#a78bfa", "#64748b", "#0ea5e9", "#f97316", "#14b8a6", "#ef4444", "#84cc16", "#94a3b8"]}
+            emptyLabel="No SOPs registered yet."
           />
         </ChartCard>
 
-        <ChartCard title="Open CAPAs by severity" eyebrow="Triage view">
+        <ChartCard title="Open CAPAs by severity" eyebrow="Same CAPAs as the Open CAPAs card">
           <Donut
             data={capaBySeverity}
             palette={["#dc2626", "#f97316", "#f59e0b", "#10b981"]}
-            emptyLabel="No open CAPAs 🎉"
+            emptyLabel="No open CAPAs."
           />
         </ChartCard>
 
-        <ChartCard title="Top checklists" eyebrow="Most-audited templates">
+        <ChartCard title="Top checklists" eyebrow="By completed audits that used them">
           <ChecklistUsageList rows={checklistUsage} />
         </ChartCard>
       </div>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  LEADERBOARD — top vs bottom brands                          */}
+      {/*  5. BRANDS — strongest · needing attention · full table      */}
       {/* ──────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
         <BrandLeaderboard
           title="🏆 Strongest brands"
-          eyebrow="Top by avg audit score"
+          eyebrow={`Average audit score ${BAND_HEALTHY_MIN}% or above · best first`}
           rows={topBrands}
           tone="good"
+          emptyText={
+            byBrand.some((b) => b.brand_id !== null)
+              ? `No brand averages ${BAND_HEALTHY_MIN}% or above yet.`
+              : "No scored audits are assigned to a brand yet."
+          }
         />
         <BrandLeaderboard
-          title="🚧 Needs attention"
-          eyebrow="Lowest avg audit scores"
+          title="🚧 Brands needing attention"
+          eyebrow={`Average audit score under ${BAND_HEALTHY_MIN}% · lowest first`}
           rows={bottomBrands}
           tone="bad"
+          emptyText={
+            byBrand.some((b) => b.brand_id !== null)
+              ? `Every ranked brand averages ${BAND_HEALTHY_MIN}% or above.`
+              : "No scored audits are assigned to a brand yet."
+          }
         />
       </div>
 
-      {/* ──────────────────────────────────────────────────────────── */}
-      {/*  AUDIT BY BRAND — full table                                 */}
-      {/* ──────────────────────────────────────────────────────────── */}
-      <Section title="Audit performance by brand" eyebrow="All brands">
+      <Section
+        title="Audit performance by brand"
+        eyebrow="All brands · submitted and closed audits"
+      >
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+          <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-gray-50 text-gray-600 text-xs uppercase tracking-wider">
               <tr>
@@ -449,31 +583,33 @@ export default async function ReportsPage() {
                   </td>
                 </tr>
               )}
-              {byBrand.map((r, i) => {
-                const score = r.avg_score ? Number(r.avg_score) : 0;
+              {byBrand.map((r) => {
+                const unassigned = r.brand_id === null;
                 return (
-                  <tr key={i} className="border-t border-gray-100">
+                  <tr
+                    key={r.brand_id ?? "unassigned"}
+                    className={`border-t border-gray-100 ${unassigned ? "bg-gray-50/60" : ""}`}
+                  >
                     <td className="px-5 py-3 font-medium text-gray-900">
-                      {r.brand_name ?? "Unassigned"}
+                      {unassigned ? (
+                        <span title="Audits recorded without a brand. Shown here for completeness; not included in either ranking.">
+                          Unassigned
+                          <span className="ml-2 text-[10px] uppercase tracking-wider font-medium text-gray-500 border border-gray-300 rounded-full px-1.5 py-0.5">
+                            not ranked
+                          </span>
+                        </span>
+                      ) : (
+                        r.brand_name
+                      )}
                     </td>
-                    <td className="px-5 py-3 text-gray-600">{r.audits}</td>
+                    <td className="px-5 py-3 text-gray-600 tabular-nums">{r.audits}</td>
                     <td className="px-5 py-3">
-                      <span
-                        className={`font-semibold ${
-                          score >= 90
-                            ? "text-emerald-700"
-                            : score >= 70
-                              ? "text-amber-700"
-                              : score > 0
-                                ? "text-red-700"
-                                : "text-gray-400"
-                        }`}
-                      >
-                        {r.avg_score ? `${r.avg_score}%` : "—"}
+                      <span className={`font-semibold tabular-nums ${BAND_TEXT[bandFor(r.avg_score)]}`}>
+                        {r.avg_score === null ? "—" : `${fmt1(r.avg_score)}%`}
                       </span>
                     </td>
                     <td className="px-5 py-3 min-w-[160px]">
-                      <ScoreBar pct={score} />
+                      <ScoreBar pct={r.avg_score ?? 0} />
                     </td>
                     <td className="px-5 py-3">
                       {r.critical > 0 ? (
@@ -489,14 +625,15 @@ export default async function ReportsPage() {
               })}
             </tbody>
           </table>
+          </div>
         </div>
       </Section>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  RISK + ACTIVITY  — two columns                              */}
+      {/*  6. Controls needing attention · Recent activity             */}
       {/* ──────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-4 mb-6">
-        <ChartCard title="Controls needing attention" eyebrow="Risk register">
+        <ChartCard title="Controls needing attention" eyebrow="Failing and at-risk controls">
           {topFailingControls.length === 0 ? (
             <EmptyState icon="🛡️" text="All controls are healthy or not yet measured." />
           ) : (
@@ -510,6 +647,7 @@ export default async function ReportsPage() {
                     href={`/controls/${c.id}`}
                     className="text-sm text-gray-800 hover:text-brand-700 hover:underline flex-1 truncate"
                   >
+                    {c.code ? `${c.code} · ` : ""}
                     {c.name}
                   </Link>
                   <span
@@ -570,60 +708,83 @@ export default async function ReportsPage() {
       </div>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  FRAMEWORK COVERAGE                                          */}
+      {/*  7. FRAMEWORK COVERAGE — mapped controls and their status    */}
       {/* ──────────────────────────────────────────────────────────── */}
-      <Section title="Framework coverage" eyebrow="Controls per framework">
+      <Section
+        title="Framework coverage"
+        eyebrow="Active controls mapped to each framework, by health"
+        right={
+          <Link href="/frameworks" className="text-xs text-brand-700 hover:underline">
+            All frameworks →
+          </Link>
+        }
+      >
         {frameworks.length === 0 ? (
           <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8 text-center text-gray-400">
             No frameworks defined yet.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            {frameworks.map((fw) => {
-              const healthyPct = pct(fw.healthy_controls, fw.total_controls);
-              return (
-                <Link
-                  key={fw.id}
-                  href={`/frameworks/${fw.id}`}
-                  className="group block bg-white rounded-2xl border border-gray-200 shadow-sm p-4 hover:shadow-md hover:border-brand-200 transition-all"
-                >
-                  <div className="flex items-start justify-between mb-2">
-                    <div className="text-[10px] uppercase tracking-widest text-gray-400 font-medium">
-                      {fw.category ?? "—"}
+            {frameworks.map((fw) => (
+              <Link
+                key={fw.id}
+                href={`/frameworks/${fw.id}`}
+                className="group block bg-white rounded-2xl border border-gray-200 shadow-sm p-4 hover:shadow-md hover:border-brand-200 transition-all"
+              >
+                <div className="flex items-start justify-between mb-2">
+                  <div className="text-[10px] uppercase tracking-widest text-gray-400 font-medium">
+                    {fw.category ?? "—"}
+                  </div>
+                  {fw.is_active ? (
+                    <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Active
+                    </span>
+                  ) : (
+                    <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-gray-50 text-gray-500 border border-gray-200">
+                      Draft
+                    </span>
+                  )}
+                </div>
+                <div className="text-sm font-semibold text-gray-900 mb-2 truncate group-hover:text-brand-700 transition-colors">
+                  {fw.name}
+                </div>
+                <div className="flex items-baseline gap-2 mb-2">
+                  <span className="text-2xl font-bold text-gray-900 tabular-nums">{fw.total_controls}</span>
+                  <span className="text-xs text-gray-500">
+                    mapped control{fw.total_controls === 1 ? "" : "s"}
+                  </span>
+                </div>
+                {fw.total_controls === 0 ? (
+                  <div className="text-[11px] text-gray-400">No controls mapped yet.</div>
+                ) : (
+                  <>
+                    <StatusStack
+                      parts={[
+                        { n: fw.healthy_controls, cls: "bg-emerald-500" },
+                        { n: fw.at_risk_controls, cls: "bg-amber-500" },
+                        { n: fw.failing_controls, cls: "bg-red-500" },
+                        { n: fw.unknown_controls, cls: "bg-gray-300" },
+                      ]}
+                    />
+                    <div className="text-[11px] text-gray-600 mt-1.5 flex flex-wrap gap-x-2.5 gap-y-0.5">
+                      <span><b className="text-emerald-700">{fw.healthy_controls}</b> healthy</span>
+                      <span><b className="text-amber-700">{fw.at_risk_controls}</b> at risk</span>
+                      <span><b className="text-red-700">{fw.failing_controls}</b> failing</span>
+                      <span><b className="text-gray-700">{fw.unknown_controls}</b> not measured</span>
                     </div>
-                    {fw.is_active ? (
-                      <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        Active
-                      </span>
-                    ) : (
-                      <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-gray-50 text-gray-500 border border-gray-200">
-                        Draft
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-sm font-semibold text-gray-900 mb-2 truncate group-hover:text-brand-700 transition-colors">
-                    {fw.name}
-                  </div>
-                  <div className="flex items-baseline gap-2 mb-2">
-                    <span className="text-2xl font-bold text-gray-900">{fw.total_controls}</span>
-                    <span className="text-xs text-gray-500">controls</span>
-                  </div>
-                  <ScoreBar pct={healthyPct} />
-                  <div className="text-[11px] text-gray-500 mt-1">
-                    {fw.healthy_controls} healthy ({healthyPct}%)
-                  </div>
-                </Link>
-              );
-            })}
+                  </>
+                )}
+              </Link>
+            ))}
           </div>
         )}
       </Section>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  CAPA STATUS — keep the simple list for reference            */}
+      {/*  8. CAPAs by status · System inventory                       */}
       {/* ──────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <ChartCard title="CAPAs by status" eyebrow="Workflow distribution">
+        <ChartCard title="CAPAs by status" eyebrow="Every CAPA, by workflow status">
           {capaByStatus.length === 0 ? (
             <EmptyState icon="✅" text="No CAPAs in the system yet." />
           ) : (
@@ -652,13 +813,13 @@ export default async function ReportsPage() {
 
         <ChartCard title="System inventory" eyebrow="At a glance">
           <ul className="space-y-2.5 text-sm">
-            <InventoryRow icon="📋" label="SOPs registered" n={overview?.total_sops ?? 0} />
-            <InventoryRow icon="📑" label="Checklist templates" n={overview?.total_checklists ?? 0} />
-            <InventoryRow icon="🔍" label="Audits performed" n={overview?.total_audits ?? 0} />
-            <InventoryRow icon="🧪" label="Active tests" n={overview?.total_checks ?? 0} />
-            <InventoryRow icon="🛡️" label="Controls" n={overview?.total_controls ?? 0} />
-            <InventoryRow icon="🏛️" label="Frameworks (active)" n={`${overview?.active_frameworks ?? 0} / ${overview?.total_frameworks ?? 0}`} />
-            <InventoryRow icon="👥" label="Active users" n={overview?.total_users ?? 0} />
+            <InventoryRow icon="📋" label="SOPs registered" n={o?.total_sops ?? 0} />
+            <InventoryRow icon="📑" label="Active checklist templates" n={o?.total_checklists ?? 0} />
+            <InventoryRow icon="🔍" label="Audits performed" n={o?.total_audits ?? 0} />
+            <InventoryRow icon="🧪" label="Active tests" n={o?.total_checks ?? 0} />
+            <InventoryRow icon="🛡️" label="Active controls" n={o?.total_controls ?? 0} />
+            <InventoryRow icon="🏛️" label="Frameworks (active)" n={`${o?.active_frameworks ?? 0} / ${o?.total_frameworks ?? 0}`} />
+            <InventoryRow icon="👥" label="Active users" n={o?.total_users ?? 0} />
           </ul>
         </ChartCard>
       </div>
@@ -667,13 +828,264 @@ export default async function ReportsPage() {
 }
 
 /* ────────────────────────────────────────────────────────────────── */
-/*  Helpers                                                           */
+/*  Band styling                                                      */
 /* ────────────────────────────────────────────────────────────────── */
 
-function pct(num: number | undefined | null, den: number | undefined | null): number {
-  if (!num || !den || den === 0) return 0;
-  return Math.round((num / den) * 100);
+const HERO_BAND_TONE: Record<HealthBand, string> = {
+  healthy: "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30",
+  attention: "bg-amber-500/20 text-amber-300 border border-amber-400/30",
+  at_risk: "bg-red-500/20 text-red-300 border border-red-400/30",
+  no_data: "bg-white/10 text-emerald-100 border border-white/20",
+};
+
+const BAND_TEXT: Record<HealthBand, string> = {
+  healthy: "text-emerald-700",
+  attention: "text-amber-700",
+  at_risk: "text-red-700",
+  no_data: "text-gray-400",
+};
+
+const BAND_FILL: Record<HealthBand, string> = {
+  healthy: "bg-emerald-500",
+  attention: "bg-amber-500",
+  at_risk: "bg-red-500",
+  no_data: "bg-gray-300",
+};
+
+function fmt1(n: number): string {
+  return (Math.round(n * 10) / 10).toFixed(1);
 }
+
+/** Stacked bar of control health counts for one framework. */
+function StatusStack({ parts }: { parts: { n: number; cls: string }[] }) {
+  const total = parts.reduce((a, p) => a + p.n, 0);
+  if (total === 0) return null;
+  return (
+    <div className="flex h-2 rounded-full bg-gray-100 overflow-hidden">
+      {parts.map((p, i) =>
+        p.n > 0 ? (
+          <div key={i} className={p.cls} style={{ width: `${(p.n / total) * 100}%` }} />
+        ) : null
+      )}
+    </div>
+  );
+}
+
+/**
+ * Audit activity: a date-range selector, the window's totals split into
+ * score bands, and one clickable column per audit result.
+ */
+function AuditActivity({
+  auditWindow,
+  stats,
+  audits,
+}: {
+  auditWindow: AuditWindow;
+  stats: WindowStats;
+  audits: WindowAudit[];
+}) {
+  const presets: { key: AuditWindow["preset"]; label: string; href: string }[] = [
+    { key: "30", label: "Last 30 days", href: "/reports?range=30" },
+    { key: "90", label: "Last 90 days", href: "/reports?range=90" },
+    { key: "365", label: "Last 12 months", href: "/reports?range=365" },
+    { key: "all", label: "All", href: "/reports?range=all" },
+  ];
+  // Oldest on the left, newest on the right.
+  const columns = [...audits].reverse();
+  const truncated = stats.audits > audits.length;
+
+  return (
+    <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
+      {/* Date range */}
+      <div className="flex flex-wrap items-end gap-x-4 gap-y-3 mb-4">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Date range">
+          {presets.map((p) => (
+            <Link
+              key={p.key}
+              href={p.href}
+              scroll={false}
+              aria-current={auditWindow.preset === p.key ? "true" : undefined}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
+                auditWindow.preset === p.key
+                  ? "bg-brand-700 text-white border-brand-700"
+                  : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+              }`}
+            >
+              {p.label}
+            </Link>
+          ))}
+        </div>
+        <form action="/reports" method="get" className="flex flex-wrap items-end gap-2">
+          <label className="text-[10px] uppercase tracking-wider text-gray-500">
+            From
+            <input
+              type="date"
+              name="from"
+              defaultValue={auditWindow.preset === "custom" ? auditWindow.from ?? "" : ""}
+              className="block mt-0.5 px-2 py-1 border border-gray-300 rounded text-xs text-gray-800"
+            />
+          </label>
+          <label className="text-[10px] uppercase tracking-wider text-gray-500">
+            To
+            <input
+              type="date"
+              name="to"
+              defaultValue={auditWindow.preset === "custom" ? auditWindow.to ?? "" : ""}
+              className="block mt-0.5 px-2 py-1 border border-gray-300 rounded text-xs text-gray-800"
+            />
+          </label>
+          <button
+            type="submit"
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
+              auditWindow.preset === "custom"
+                ? "bg-brand-700 text-white border-brand-700"
+                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+            }`}
+          >
+            Apply dates
+          </button>
+        </form>
+      </div>
+
+      {/* Window totals */}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+        <WindowStat label="Audits submitted" value={String(stats.audits)} />
+        <WindowStat
+          label="Average overall score"
+          value={stats.avg_score === null ? "—" : `${fmt1(stats.avg_score)}%`}
+          tone={BAND_TEXT[bandFor(stats.avg_score)]}
+        />
+        <WindowStat label={`${BAND_HEALTHY_MIN}% or higher`} value={String(stats.healthy)} dot="bg-emerald-500" />
+        <WindowStat
+          label={`${BAND_ATTENTION_MIN}% to under ${BAND_HEALTHY_MIN}%`}
+          value={String(stats.attention)}
+          dot="bg-amber-500"
+        />
+        <WindowStat label={`Under ${BAND_ATTENTION_MIN}%`} value={String(stats.at_risk)} dot="bg-red-500" />
+      </div>
+
+      {columns.length === 0 ? (
+        <EmptyState icon="📊" text={`No audits were submitted in this period (${auditWindow.label.toLowerCase()}).`} />
+      ) : (
+        <>
+          <div className="flex items-end gap-1 h-40 border-b border-gray-200 relative">
+            {/* Band guide lines */}
+            <div
+              className="absolute left-0 right-0 border-t border-dashed border-emerald-300 pointer-events-none"
+              style={{ bottom: `${BAND_HEALTHY_MIN}%` }}
+            />
+            <div
+              className="absolute left-0 right-0 border-t border-dashed border-amber-300 pointer-events-none"
+              style={{ bottom: `${BAND_ATTENTION_MIN}%` }}
+            />
+            {columns.map((a) => {
+              const label = `Audit #${a.id} · ${a.day} · ${fmt1(a.score)}%${
+                a.department_name ? ` · ${a.department_name}` : ""
+              }${a.brand_name ? ` · ${a.brand_name}` : ""}`;
+              return (
+                <Link
+                  key={a.id}
+                  href={`/audits/${a.id}`}
+                  title={label}
+                  aria-label={label}
+                  className="group relative flex-1 min-w-[6px] max-w-[40px] h-full flex items-end focus:outline-none"
+                >
+                  <span
+                    className={`block w-full rounded-t-sm ${BAND_FILL[bandFor(a.score)]} group-hover:opacity-75 group-focus-visible:ring-2 group-focus-visible:ring-brand-600`}
+                    style={{ height: `${Math.max(3, Math.min(100, a.score))}%` }}
+                  />
+                </Link>
+              );
+            })}
+          </div>
+          <div className="flex justify-between text-[10px] text-gray-400 mt-1">
+            <span>{columns[0].day}</span>
+            <span>{columns[columns.length - 1].day}</span>
+          </div>
+
+          <details className="mt-3 group">
+            <summary className="cursor-pointer text-xs font-medium text-brand-700 hover:underline list-none inline-flex items-center gap-1.5">
+              <span className="group-open:rotate-90 transition-transform">▶</span>
+              List the {columns.length} audit result{columns.length === 1 ? "" : "s"} in the chart
+            </summary>
+            <div className="mt-2 max-h-72 overflow-y-auto border border-gray-100 rounded-lg">
+              <table className="w-full text-xs">
+                <thead className="bg-gray-50 text-gray-500 uppercase tracking-wider text-[10px] sticky top-0">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-medium">Audit</th>
+                    <th className="text-left px-3 py-2 font-medium">Submitted</th>
+                    <th className="text-left px-3 py-2 font-medium">Department</th>
+                    <th className="text-left px-3 py-2 font-medium">Brand</th>
+                    <th className="text-right px-3 py-2 font-medium">Overall score</th>
+                    <th className="text-right px-3 py-2 font-medium">Critical fails</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {audits.map((a) => (
+                    <tr key={a.id} className="border-t border-gray-100 hover:bg-gray-50">
+                      <td className="px-3 py-1.5">
+                        <Link href={`/audits/${a.id}`} className="text-brand-700 font-medium hover:underline">
+                          Audit #{a.id}
+                        </Link>
+                      </td>
+                      <td className="px-3 py-1.5 text-gray-600 tabular-nums">{a.day}</td>
+                      <td className="px-3 py-1.5 text-gray-600">{a.department_name ?? "—"}</td>
+                      <td className="px-3 py-1.5 text-gray-600">{a.brand_name ?? "Unassigned"}</td>
+                      <td className={`px-3 py-1.5 text-right font-semibold tabular-nums ${BAND_TEXT[bandFor(a.score)]}`}>
+                        {fmt1(a.score)}%
+                      </td>
+                      <td className="px-3 py-1.5 text-right tabular-nums text-gray-600">{a.critical_failed}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </>
+      )}
+
+      <div className="mt-4 pt-3 border-t border-gray-100 text-[11px] text-gray-500 leading-relaxed">
+        <span className="font-semibold text-gray-700">Chart legend — overall audit score: </span>
+        each column is one audit, as tall as its overall score, coloured green at {BAND_HEALTHY_MIN}%
+        or higher, amber from {BAND_ATTENTION_MIN}% to under {BAND_HEALTHY_MIN}%, red under{" "}
+        {BAND_ATTENTION_MIN}%. The dashed lines mark {BAND_HEALTHY_MIN}% and {BAND_ATTENTION_MIN}%.
+        {truncated && (
+          <> The chart shows the {audits.length} most recent of {stats.audits} audits in this period; the totals above cover all of them.</>
+        )}
+        <br />
+        <span className="font-semibold text-gray-700">Not the pass rule: </span>
+        these colours only group audits for reading. Whether a single question passes is decided
+        separately — Yes ÷ (Yes + No) at {FINDING_THRESHOLD_PERCENT}% or above.
+      </div>
+    </div>
+  );
+}
+
+function WindowStat({
+  label,
+  value,
+  tone = "text-gray-900",
+  dot,
+}: {
+  label: string;
+  value: string;
+  tone?: string;
+  dot?: string;
+}) {
+  return (
+    <div className="rounded-xl border border-gray-100 bg-gray-50/60 px-3 py-2">
+      <div className={`text-xl font-bold tabular-nums ${tone}`}>{value}</div>
+      <div className="text-[10px] uppercase tracking-wider text-gray-500 mt-0.5 flex items-center gap-1.5">
+        {dot && <span className={`w-2 h-2 rounded-sm ${dot}`} />}
+        {label}
+      </div>
+    </div>
+  );
+}
+
+/* ────────────────────────────────────────────────────────────────── */
+/*  Helpers                                                           */
+/* ────────────────────────────────────────────────────────────────── */
 
 // PostgreSQL INITCAP: first letter of each alphanumeric run upper-cased,
 // the rest lower-cased.
@@ -752,6 +1164,7 @@ function HeroMetric({
 }
 
 function Kpi({
+  href,
   icon,
   label,
   value,
@@ -759,6 +1172,8 @@ function Kpi({
   trend,
   tint = "slate",
 }: {
+  /** The drill-down listing exactly the records this number counts. */
+  href: string;
   icon: string;
   label: string;
   value: string | number;
@@ -774,7 +1189,11 @@ function Kpi({
     slate: "bg-slate-50 text-slate-700 border-slate-100",
   };
   return (
-    <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-3.5 hover:shadow-md transition-shadow">
+    <Link
+      href={href}
+      title={`Open the records behind ${label}`}
+      className="group block bg-white rounded-xl border border-gray-200 shadow-sm p-3.5 hover:shadow-md hover:border-brand-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 transition-all"
+    >
       <div className="flex items-start justify-between mb-2">
         <div
           className={`w-8 h-8 rounded-lg flex items-center justify-center text-sm border ${tints[tint]}`}
@@ -798,7 +1217,8 @@ function Kpi({
         {label}
       </div>
       {sub && <div className="text-[11px] text-gray-500 mt-0.5 truncate">{sub}</div>}
-    </div>
+      <div className="text-[11px] text-brand-700 mt-1.5 group-hover:underline">View records →</div>
+    </Link>
   );
 }
 
@@ -875,9 +1295,9 @@ function InventoryRow({
 function ScoreBar({ pct: p }: { pct: number }) {
   const clamped = Math.max(0, Math.min(100, p));
   const tone =
-    clamped >= 80
+    clamped >= BAND_HEALTHY_MIN
       ? "from-emerald-400 to-emerald-600"
-      : clamped >= 60
+      : clamped >= BAND_ATTENTION_MIN
         ? "from-amber-400 to-amber-600"
         : clamped > 0
           ? "from-red-400 to-red-600"
@@ -897,60 +1317,47 @@ function BrandLeaderboard({
   eyebrow,
   rows,
   tone,
+  emptyText,
 }: {
   title: string;
   eyebrow: string;
-  rows: BrandRow[];
+  rows: BrandScore[];
   tone: "good" | "bad";
+  emptyText: string;
 }) {
   return (
     <ChartCard title={title} eyebrow={eyebrow}>
       {rows.length === 0 ? (
-        <EmptyState icon="📊" text="No data yet." />
+        <EmptyState icon="📊" text={emptyText} />
       ) : (
         <ol className="space-y-2.5">
-          {rows.map((r, i) => {
-            const score = r.avg_score ? Number(r.avg_score) : 0;
-            return (
-              <li key={i} className="flex items-center gap-3">
-                <div
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
-                    tone === "good"
-                      ? i === 0
-                        ? "bg-amber-100 text-amber-700"
-                        : "bg-emerald-50 text-emerald-700"
-                      : "bg-red-50 text-red-700"
-                  }`}
-                >
-                  {i + 1}
+          {rows.map((r, i) => (
+            <li key={r.brand_id ?? i} className="flex items-center gap-3">
+              <div
+                className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
+                  tone === "good"
+                    ? i === 0
+                      ? "bg-amber-100 text-amber-700"
+                      : "bg-emerald-50 text-emerald-700"
+                    : "bg-red-50 text-red-700"
+                }`}
+              >
+                {i + 1}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium text-gray-900 truncate">{r.brand_name}</div>
+                <div className="text-[11px] text-gray-500">
+                  {r.audits} audit{r.audits === 1 ? "" : "s"}
+                  {r.critical > 0 && (
+                    <span className="ml-1.5 text-red-600">· {r.critical} critical</span>
+                  )}
                 </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium text-gray-900 truncate">
-                    {r.brand_name ?? "Unassigned"}
-                  </div>
-                  <div className="text-[11px] text-gray-500">
-                    {r.audits} audit{r.audits === 1 ? "" : "s"}
-                    {r.critical > 0 && (
-                      <span className="ml-1.5 text-red-600">
-                        · {r.critical} critical
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div
-                  className={`text-lg font-bold tabular-nums ${
-                    score >= 90
-                      ? "text-emerald-700"
-                      : score >= 70
-                        ? "text-amber-700"
-                        : "text-red-700"
-                  }`}
-                >
-                  {r.avg_score ?? "—"}%
-                </div>
-              </li>
-            );
-          })}
+              </div>
+              <div className={`text-lg font-bold tabular-nums ${BAND_TEXT[bandFor(r.avg_score)]}`}>
+                {r.avg_score === null ? "—" : `${fmt1(r.avg_score)}%`}
+              </div>
+            </li>
+          ))}
         </ol>
       )}
     </ChartCard>
@@ -958,7 +1365,9 @@ function BrandLeaderboard({
 }
 
 function ChecklistUsageList({ rows }: { rows: ChecklistUsage[] }) {
-  if (rows.length === 0) return <EmptyState icon="📑" text="No checklists in use yet." />;
+  if (rows.length === 0) {
+    return <EmptyState icon="📑" text="No completed audit has used a checklist yet." />;
+  }
   const max = Math.max(1, ...rows.map((r) => r.audit_count));
   return (
     <ul className="space-y-2.5">
@@ -975,7 +1384,7 @@ function ChecklistUsageList({ rows }: { rows: ChecklistUsage[] }) {
                   {r.name}
                 </span>
                 <span className="text-xs font-semibold text-gray-600 tabular-nums shrink-0">
-                  {r.audit_count}
+                  {r.audit_count} audit{r.audit_count === 1 ? "" : "s"}
                 </span>
               </div>
               <div className="h-1.5 rounded-full bg-gray-100 overflow-hidden">
@@ -1080,67 +1489,6 @@ function Donut({
           );
         })}
       </ul>
-    </div>
-  );
-}
-
-function AuditBarChart({ data }: { data: DailyAudit[] }) {
-  const max = Math.max(1, ...data.map((d) => d.audits));
-
-  return (
-    <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5">
-      <div className="flex items-end gap-1 h-40 mb-2">
-        {data.map((d, i) => {
-          const h = d.audits === 0 ? 4 : Math.max(8, Math.round((d.audits / max) * 100));
-          const score = Number(d.avg_score);
-          const tone =
-            d.audits === 0
-              ? "bg-gray-100"
-              : score >= 90
-                ? "bg-gradient-to-t from-emerald-500 to-emerald-300"
-                : score >= 70
-                  ? "bg-gradient-to-t from-amber-500 to-amber-300"
-                  : score > 0
-                    ? "bg-gradient-to-t from-red-500 to-red-300"
-                    : "bg-gradient-to-t from-brand-500 to-brand-300";
-          return (
-            <div
-              key={i}
-              className="group relative flex-1 flex flex-col items-stretch justify-end"
-              title={`${d.day} · ${d.audits} audit${d.audits === 1 ? "" : "s"}${d.audits > 0 ? ` · avg ${d.avg_score}%` : ""}`}
-            >
-              <div
-                className={`rounded-t-md transition-all duration-300 ${tone}`}
-                style={{ height: `${h}%` }}
-              />
-              {/* Tooltip on hover */}
-              <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 hidden group-hover:block z-10 whitespace-nowrap bg-gray-900 text-white text-[10px] px-2 py-1 rounded shadow-lg">
-                {d.day} · {d.audits} audit{d.audits === 1 ? "" : "s"}
-                {d.audits > 0 && <> · {d.avg_score}%</>}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <div className="flex justify-between text-[10px] text-gray-400 px-1">
-        <span>{data[0]?.day.slice(5) ?? "—"}</span>
-        <span>{data[Math.floor(data.length / 2)]?.day.slice(5) ?? "—"}</span>
-        <span>{data[data.length - 1]?.day.slice(5) ?? "—"}</span>
-      </div>
-      <div className="flex items-center gap-4 mt-3 pt-3 border-t border-gray-100 text-[10px] uppercase tracking-wider text-gray-500">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-t from-emerald-500 to-emerald-300" />
-          ≥ 90%
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-t from-amber-500 to-amber-300" />
-          70-89%
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-sm bg-gradient-to-t from-red-500 to-red-300" />
-          &lt; 70%
-        </span>
-      </div>
     </div>
   );
 }
