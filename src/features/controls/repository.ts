@@ -320,3 +320,108 @@ export async function listControlRates(
     ])
   );
 }
+
+/** One audited question under a control, from a submitted or closed audit. */
+export type ControlAuditResultRow = {
+  audit_id: number;
+  audit_date: string;
+  audit_status: string;
+  audit_score: string | null;
+  department_name: string | null;
+  item_id: number;
+  question: string;
+  is_critical: boolean;
+  yes_count: number | null;
+  no_count: number | null;
+  na_count: number | null;
+  yes_percent: number | null;
+  no_percent: number | null;
+  na_percent: number | null;
+  notes: string | null;
+  capa_id: number | null;
+  capa_code: string | null;
+  capa_status: string | null;
+};
+
+export type ControlAuditWorkbook = {
+  id: number;
+  audit_id: number;
+  file_name: string;
+  file_mime: string | null;
+};
+
+/**
+ * Audit results for one control: every answered question that was asked
+ * under one of the control's tests, in submitted / closed audits, newest
+ * first — with the auditor's note, the linked CAPA and the names of the
+ * files attached to the audit (the review workbook).
+ *
+ * Only audits the viewer may open are returned — the same rule as the
+ * audit page itself: organisation-wide users; the creator, assigned
+ * auditor, auditee and reviewer; and, with capa.monitor, the audited
+ * department's people. File contents are NOT returned; the control page
+ * links to the audit, which serves them behind its own gate.
+ */
+export async function listControlAuditResults(
+  controlId: number,
+  viewer: { userId: number; full: boolean; monitorDepartmentIds: number[] }
+): Promise<{ rows: ControlAuditResultRow[]; workbooks: ControlAuditWorkbook[] }> {
+  const params: unknown[] = [controlId];
+  let visibility = "";
+  if (!viewer.full) {
+    params.push(viewer.userId);
+    const u = `$${params.length}`;
+    let dept = "";
+    if (viewer.monitorDepartmentIds.length > 0) {
+      params.push(viewer.monitorDepartmentIds);
+      dept = ` OR a.department_id = ANY($${params.length}::int[])`;
+    }
+    visibility = `AND (a.auditor_id = ${u} OR a.assigned_to = ${u}
+                       OR a.auditee_id = ${u} OR a.reviewer_id = ${u}${dept})`;
+  }
+
+  const rows = await queryAll<ControlAuditResultRow>(
+    `SELECT TOP 300
+       a.id AS audit_id, a.audit_date, a.status AS audit_status, a.score AS audit_score,
+       d.name AS department_name,
+       i.id AS item_id, i.question, i.is_critical,
+       r.yes_count, r.no_count, r.na_count,
+       r.yes_percent, r.no_percent, r.na_percent,
+       r.notes,
+       ca.id AS capa_id, ca.code AS capa_code, ca.status AS capa_status
+     FROM audit_responses r
+     JOIN audits a ON a.id = r.audit_id AND a.status IN ('submitted','closed')
+     JOIN checklist_items i ON i.id = r.item_id
+     LEFT JOIN departments d ON d.id = a.department_id
+     OUTER APPLY (
+       SELECT TOP 1 x.id, x.code, x.status FROM corrective_actions x
+       WHERE x.source_audit_id = a.id AND x.source_item_id = r.item_id
+       ORDER BY x.id DESC
+     ) ca
+     WHERE EXISTS (
+       SELECT 1
+       FROM audit_tests at
+       JOIN checks ch ON ch.id = at.check_id AND ch.control_id = $1
+       JOIN check_checklist_items cci
+         ON cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
+       WHERE at.audit_id = a.id
+     )
+     AND (r.yes_count IS NOT NULL OR r.yes_percent IS NOT NULL)
+     ${visibility}
+     ORDER BY a.audit_date DESC, a.id DESC, i.sort_order, i.id`,
+    params
+  );
+
+  const auditIds = [...new Set(rows.map((r) => r.audit_id))];
+  const workbooks =
+    auditIds.length === 0
+      ? []
+      : await queryAll<ControlAuditWorkbook>(
+          `SELECT id, audit_id, file_name, file_mime
+           FROM audit_attachments
+           WHERE audit_id = ANY($1::int[])
+           ORDER BY audit_id, id`,
+          [auditIds]
+        );
+  return { rows, workbooks };
+}

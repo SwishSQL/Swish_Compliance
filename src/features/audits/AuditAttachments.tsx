@@ -80,7 +80,7 @@ export default function AuditAttachments({
   return (
     <div className="space-y-3">
       <div className="text-[10px] uppercase tracking-[0.2em] text-gray-500 font-semibold">
-        Attachments
+        Review workbook &amp; attachments
         {attachments.length > 0 && (
           <span className="ml-2 text-gray-400 font-normal normal-case tracking-normal">
             ({attachments.length})
@@ -157,8 +157,9 @@ export default function AuditAttachments({
               : "Upload"}
           </button>
           <p className="text-[11px] text-gray-400 basis-full">
-            PDF · Word · Excel · PowerPoint · image · text · CSV — up to 10 MB
-            each. Pick more than one at once.
+            Attach the Excel workbook the totals came from (.xlsx, .xls, .xlsb,
+            .ods, .csv), plus any PDF, Word, PowerPoint, image or text evidence —
+            up to 10 MB each. Pick more than one at once.
           </p>
         </form>
       )}
@@ -183,7 +184,7 @@ function iconForMime(mime: string | null): string {
   if (mime.startsWith("image/")) return "🖼️";
   if (mime === "application/pdf") return "📄";
   if (mime.includes("word")) return "📝";
-  if (mime.includes("excel") || mime.includes("spreadsheet")) return "📊";
+  if (mime.includes("excel") || mime.includes("spreadsheet") || mime === "text/csv") return "📊";
   if (mime.includes("powerpoint") || mime.includes("presentation")) return "📑";
   if (mime.startsWith("text/")) return "📃";
   return "📎";

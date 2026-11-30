@@ -205,20 +205,25 @@ export async function listAuditScopeItems(
 ): Promise<AuditScopeRow[]> {
   return queryAll<AuditScopeRow>(
     `SELECT
+       c.id     AS control_id, c.code AS control_code, c.name AS control_name,
        ch.id    AS test_id,    ch.code AS test_code, ch.name AS test_name,
        t.id     AS template_id, t.code AS template_code, t.name AS template_name,
        i.id     AS item_id,    i.code AS item_code, i.sort_order AS item_sort_order,
        i.question, i.weight, i.is_critical,
        r.response, r.yes_percent, r.no_percent, r.na_percent,
+       r.yes_count, r.no_count, r.na_count,
        r.notes, r.evidence_url, r.evidence_name, r.evidence_mime
      FROM audit_tests at
      JOIN checks                ch  ON ch.id = at.check_id
+     LEFT JOIN controls         c   ON c.id  = ch.control_id
      JOIN check_checklist_items cci ON cci.check_id = at.check_id
      JOIN checklist_items       i   ON i.id  = cci.checklist_item_id
      JOIN checklist_templates   t   ON t.id  = i.template_id
      LEFT JOIN audit_responses  r   ON r.audit_id = at.audit_id AND r.item_id = i.id
      WHERE at.audit_id = $1
-     ORDER BY CASE WHEN ch.code IS NULL THEN 1 ELSE 0 END, ch.code, ch.id, t.name, i.sort_order, i.id`,
+     ORDER BY CASE WHEN c.id IS NULL THEN 1 ELSE 0 END,
+              CASE WHEN c.code IS NULL THEN 1 ELSE 0 END, c.code, c.id,
+              CASE WHEN ch.code IS NULL THEN 1 ELSE 0 END, ch.code, ch.id, t.name, i.sort_order, i.id`,
     [auditId]
   );
 }
@@ -245,6 +250,7 @@ export async function getAuditItems(
        CAST($1 AS INT)           AS audit_id,
        i.id                      AS item_id,
        r.response, r.yes_percent, r.no_percent, r.na_percent,
+       r.yes_count, r.no_count, r.na_count,
        r.notes, r.evidence_url, r.evidence_name, r.evidence_mime
      FROM checklist_items i
      LEFT JOIN audit_responses r ON r.item_id = i.id AND r.audit_id = $1
@@ -365,6 +371,11 @@ export async function upsertResponse(input: {
   yes_percent?: number | null;
   no_percent?: number | null;
   na_percent?: number | null;
+  /** Actual case totals (sql/008) - all three or none. The caller derives
+   *  response and the percentages from them (see ./scoring.ts). */
+  yes_count?: number | null;
+  no_count?: number | null;
+  na_count?: number | null;
   notes?: string | null;
   evidence_url?: string | null;
   evidence_name?: string | null;
@@ -372,19 +383,30 @@ export async function upsertResponse(input: {
   update_evidence?: boolean;
 }): Promise<void> {
   const updateEv = !!input.update_evidence;
+  const hasCounts = input.yes_count != null;
 
   let yesPct: number | null = null;
   let noPct: number | null = null;
   let naPct: number | null = null;
-  if (input.response) {
+  if (hasCounts) {
+    // Count-based answer: the percentages are a rounded mirror of the
+    // counts and are absent altogether when there are no cases.
+    yesPct = input.yes_percent ?? null;
+    noPct = input.no_percent ?? null;
+    naPct = input.na_percent ?? null;
+  } else if (input.response) {
     yesPct = input.yes_percent ?? (input.response === "pass" ? 100 : 0);
     noPct = input.no_percent ?? (input.response === "fail" ? 100 : 0);
     naPct = input.na_percent ?? (input.response === "na" ? 100 : 0);
+  }
+  if (yesPct !== null && noPct !== null && naPct !== null) {
     if (yesPct + noPct + naPct !== 100) {
       throw new Error(
         `Yes/No/N-A percentages must add up to 100 (got ${yesPct + noPct + naPct}).`
       );
     }
+  } else {
+    yesPct = noPct = naPct = null;
   }
 
   await execute(
@@ -396,6 +418,9 @@ export async function upsertResponse(input: {
               CAST($9 AS SMALLINT)       AS yes_percent,
               CAST($10 AS SMALLINT)      AS no_percent,
               CAST($11 AS SMALLINT)      AS na_percent,
+              CAST($12 AS INT)           AS yes_count,
+              CAST($13 AS INT)           AS no_count,
+              CAST($14 AS INT)           AS na_count,
               CAST($4 AS NVARCHAR(MAX))  AS notes,
               CAST($5 AS NVARCHAR(MAX))  AS evidence_url,
               CAST($6 AS NVARCHAR(MAX))  AS evidence_name,
@@ -407,15 +432,20 @@ export async function upsertResponse(input: {
        yes_percent   = src.yes_percent,
        no_percent    = src.no_percent,
        na_percent    = src.na_percent,
+       yes_count     = src.yes_count,
+       no_count      = src.no_count,
+       na_count      = src.na_count,
        notes         = src.notes,
        evidence_url  = CASE WHEN $8 = 1 THEN src.evidence_url  ELSE tgt.evidence_url  END,
        evidence_name = CASE WHEN $8 = 1 THEN src.evidence_name ELSE tgt.evidence_name END,
        evidence_mime = CASE WHEN $8 = 1 THEN src.evidence_mime ELSE tgt.evidence_mime END
      WHEN NOT MATCHED THEN INSERT
        (audit_id, item_id, response, yes_percent, no_percent, na_percent,
+        yes_count, no_count, na_count,
         notes, evidence_url, evidence_name, evidence_mime)
      VALUES (src.audit_id, src.item_id, src.response, src.yes_percent, src.no_percent,
-             src.na_percent, src.notes, src.evidence_url, src.evidence_name, src.evidence_mime);`,
+             src.na_percent, src.yes_count, src.no_count, src.na_count,
+             src.notes, src.evidence_url, src.evidence_name, src.evidence_mime);`,
     [
       input.audit_id,
       input.item_id,
@@ -428,7 +458,41 @@ export async function upsertResponse(input: {
       yesPct,
       noPct,
       naPct,
+      hasCounts ? input.yes_count ?? 0 : null,
+      hasCounts ? input.no_count ?? 0 : null,
+      hasCounts ? input.na_count ?? 0 : null,
     ]
+  );
+}
+
+/**
+ * Save a question's note with no totals entered. Case counts saved earlier
+ * are cleared (the auditor blanked the boxes); an older percentage-only
+ * answer is left exactly as it was, so adding a note to a historical answer
+ * can never change its result.
+ */
+export async function saveResponseNoteOnly(input: {
+  audit_id: number;
+  item_id: number;
+  notes: string | null;
+}): Promise<void> {
+  await execute(
+    `MERGE INTO audit_responses WITH (HOLDLOCK) AS tgt
+     USING (SELECT CAST($1 AS INT) AS audit_id, CAST($2 AS INT) AS item_id,
+                   CAST($3 AS NVARCHAR(MAX)) AS notes) AS src
+        ON tgt.audit_id = src.audit_id AND tgt.item_id = src.item_id
+     WHEN MATCHED THEN UPDATE SET
+       notes       = src.notes,
+       response    = CASE WHEN tgt.yes_count IS NULL THEN tgt.response    END,
+       yes_percent = CASE WHEN tgt.yes_count IS NULL THEN tgt.yes_percent END,
+       no_percent  = CASE WHEN tgt.yes_count IS NULL THEN tgt.no_percent  END,
+       na_percent  = CASE WHEN tgt.yes_count IS NULL THEN tgt.na_percent  END,
+       yes_count   = NULL,
+       no_count    = NULL,
+       na_count    = NULL
+     WHEN NOT MATCHED THEN INSERT (audit_id, item_id, notes)
+     VALUES (src.audit_id, src.item_id, src.notes);`,
+    [input.audit_id, input.item_id, input.notes]
   );
 }
 

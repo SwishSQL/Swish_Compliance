@@ -2,6 +2,7 @@ import "server-only";
 import { queryAll, queryOne, execute } from "@/lib/db";
 import { recomputeAllControlHealth } from "@/features/controls/repository";
 import {
+  AUDIT_RESPONSE_ANSWERED_SQL,
   AUDIT_RESPONSE_SHORTFALL_SQL,
   AUDIT_RESPONSE_PERFORMANCE_SQL,
 } from "@/features/audits/types";
@@ -122,8 +123,8 @@ export async function getCapaAuditorContext(
        r.yes_percent, r.no_percent, r.na_percent,
        -- NULL when there's no linked response at all (standalone CAPA) or
        -- the question was 100% N-A, same "excluded" meaning as elsewhere.
-       CASE WHEN r.yes_percent IS NOT NULL AND (r.yes_percent + r.no_percent) > 0
-            THEN CAST(ROUND(r.yes_percent * 100.0 / (r.yes_percent + r.no_percent), 0) AS INT)
+       CASE WHEN ${AUDIT_RESPONSE_ANSWERED_SQL}
+            THEN CAST(FLOOR(${AUDIT_RESPONSE_PERFORMANCE_SQL}) AS INT)
             ELSE NULL END AS performance_percent,
        r.notes         AS auditor_note,
        r.evidence_url  AS auditor_evidence_url,
@@ -355,8 +356,8 @@ export async function listAuditFindings(filters: {
        i.id AS item_id, i.code AS item_code, i.question, i.is_critical,
        r.yes_percent, r.no_percent, r.na_percent,
        -- CASE guard: SQL Server may evaluate this before the WHERE filter.
-       CASE WHEN (r.yes_percent + r.no_percent) > 0
-            THEN CAST(ROUND(${AUDIT_RESPONSE_PERFORMANCE_SQL}, 0) AS INT)
+       CASE WHEN ${AUDIT_RESPONSE_ANSWERED_SQL}
+            THEN CAST(FLOOR(${AUDIT_RESPONSE_PERFORMANCE_SQL}) AS INT)
        END AS performance_percent,
        r.notes        AS auditor_note,
        r.evidence_url, r.evidence_name, r.evidence_mime,

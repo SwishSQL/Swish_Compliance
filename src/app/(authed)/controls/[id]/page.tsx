@@ -9,6 +9,9 @@ import {
   listControlRates,
 } from "@/features/controls/repository";
 import ControlRatesBadges from "@/features/controls/ControlRatesBadges";
+import ControlAuditResults from "@/features/controls/ControlAuditResults";
+import { listControlAuditResults } from "@/features/controls/repository";
+import { getUserScope } from "@/lib/auth/access";
 import {
   linkControlAction,
   unlinkControlAction,
@@ -37,6 +40,17 @@ export default async function ControlDetailPage({
   const links = await listControlLinks(id);
   const controlRates = (await listControlRates(id)).get(id);
   const canEdit = canEditSops(user);
+
+  // Audit results for this control, limited to audits this user may open
+  // (same rule as the audit page).
+  const viewerScope = await getUserScope(user.id, user);
+  const auditResults = await listControlAuditResults(id, {
+    userId: user.id,
+    full: viewerScope.full,
+    monitorDepartmentIds: user.permissions.has("capa.monitor")
+      ? viewerScope.departmentIds
+      : [],
+  });
 
   // Full lineage for the header — the domain comes via the framework.
   const lineage = ctrl.framework_id
@@ -374,6 +388,12 @@ export default async function ControlDetailPage({
           )}
         </div>
       )}
+
+      <ControlAuditResults
+        controlId={ctrl.id}
+        rows={auditResults.rows}
+        workbooks={auditResults.workbooks}
+      />
 
       {/* Tests under this control — each test is a dropdown; clicking it
           expands its details inline (user spec: reduce page navigation).

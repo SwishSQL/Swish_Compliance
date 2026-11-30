@@ -34,9 +34,8 @@ export default function AuditSaveAllBar() {
       }`}
     >
       <div className="text-sm text-gray-700">
-        Answered{" "}
         <span className="font-semibold tabular-nums">{answeredCount}</span> of{" "}
-        <span className="tabular-nums">{totalCount}</span>
+        <span className="tabular-nums">{totalCount}</span> questions with totals
         {unsaved > 0 && (
           <span className="text-amber-800">
             {" "}
@@ -48,15 +47,15 @@ export default function AuditSaveAllBar() {
 
       {!error && hasInvalid && (
         <span className="text-xs text-red-600">
-          {invalidIds.length} question{invalidIds.length === 1 ? "" : "s"} don&apos;t
-          add up to 100% — fix the highlighted total before saving.
+          {invalidIds.length} question{invalidIds.length === 1 ? " has" : "s have"} a
+          total that isn&apos;t a whole number — fix the highlighted box before saving.
         </span>
       )}
 
       {error && <span className="text-xs text-red-600">{error}</span>}
 
       {!error && savedAt && unsaved === 0 && (
-        <span className="text-xs text-emerald-700">All answers saved ✓</span>
+        <span className="text-xs text-emerald-700">All totals saved ✓</span>
       )}
 
       <button
@@ -68,8 +67,8 @@ export default function AuditSaveAllBar() {
         {saving
           ? "Saving…"
           : unsaved > 0
-          ? `Save all answers (${unsaved})`
-          : "All answers saved"}
+          ? `Save all (${unsaved})`
+          : "All saved"}
       </button>
     </div>
   );

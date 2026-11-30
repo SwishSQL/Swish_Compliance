@@ -32,15 +32,25 @@ export const FINDING_THRESHOLD_PERCENT = 90;
  *   SHORTFALL — ANSWERED and below the finding threshold; this is what
  *               "is this a finding" means everywhere in the app.
  */
+//
+// Since sql/008 an answer may instead carry the actual CASE COUNTS
+// (yes_count / no_count / na_count). When it does, the counts decide — the
+// percentages stored next to them are rounded and only kept for display, so
+// reading them would misjudge an answer sitting right at the threshold
+// (899 of 1000 rounds to 90%). Older answers have no counts and fall back
+// to their percentages, so historical results are unchanged.
+const YES_SQL = `COALESCE(r.yes_count, r.yes_percent)`;
+const NO_SQL = `COALESCE(r.no_count, r.no_percent)`;
 export const AUDIT_RESPONSE_ANSWERED_SQL =
-  `r.yes_percent IS NOT NULL AND (r.yes_percent + r.no_percent) > 0`;
+  `(${YES_SQL} IS NOT NULL AND (${YES_SQL} + ${NO_SQL}) > 0)`;
 // T-SQL sizes a DECIMAL quotient from the operand precisions: a narrow
 // numerator over a wide denominator keeps 19 fractional digits (the plain
 // `* 100.0 /` form truncates to 7, which drifts the weighted score). NULLIF
 // because T-SQL, unlike PostgreSQL in practice, may evaluate this before the
 // ANSWERED guard next to it.
+// DECIMAL(9,0) holds the largest numerator a count allows (1,000,000 x 100).
 export const AUDIT_RESPONSE_PERFORMANCE_SQL =
-  `(CAST(r.yes_percent * 100 AS DECIMAL(5,0)) / CAST(NULLIF(r.yes_percent + r.no_percent, 0) AS DECIMAL(18,0)))`;
+  `(CAST(${YES_SQL} * 100 AS DECIMAL(9,0)) / CAST(NULLIF(${YES_SQL} + ${NO_SQL}, 0) AS DECIMAL(18,0)))`;
 export const AUDIT_RESPONSE_SHORTFALL_SQL =
   `${AUDIT_RESPONSE_ANSWERED_SQL} AND ${AUDIT_RESPONSE_PERFORMANCE_SQL} < ${FINDING_THRESHOLD_PERCENT}`;
 
@@ -113,6 +123,11 @@ export type Audit = {
  * sees the question in the context of each test.
  */
 export type AuditScopeRow = {
+  /** The Control the test belongs to (checks.control_id). Null for a test
+   *  not attached to any control. */
+  control_id: number | null;
+  control_code: string | null;
+  control_name: string | null;
   test_id: number;
   test_code: string | null;
   test_name: string;
@@ -133,6 +148,11 @@ export type AuditScopeRow = {
   yes_percent: number | null;
   no_percent: number | null;
   na_percent: number | null;
+  /** Actual case totals (sql/008). All three null on answers recorded
+   *  as percentages only, or not answered. */
+  yes_count: number | null;
+  no_count: number | null;
+  na_count: number | null;
   notes: string | null;
   evidence_url: string | null;
   evidence_name: string | null;
@@ -149,6 +169,11 @@ export type AuditResponse = {
   yes_percent: number | null;
   no_percent: number | null;
   na_percent: number | null;
+  /** Actual case totals (sql/008). All three null on answers recorded
+   *  as percentages only, or not answered. */
+  yes_count: number | null;
+  no_count: number | null;
+  na_count: number | null;
   notes: string | null;
   evidence_url: string | null;
   evidence_name: string | null;

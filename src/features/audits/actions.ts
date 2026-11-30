@@ -10,6 +10,7 @@ import {
   createAudit,
   insertAuditSops,
   upsertResponse,
+  saveResponseNoteOnly,
   submitAudit,
   closeAudit,
   cancelAudit,
@@ -20,6 +21,7 @@ import {
 } from "./repository";
 import { autoCreateCapasForAudit } from "../capa/repository";
 import { resolveScope } from "./scope";
+import { MAX_CASE_COUNT, countsToPercents, responseForCounts } from "./scoring";
 import { notify } from "@/features/notifications/service";
 import { extractAttachment, extractAttachments } from "@/lib/attachments";
 
@@ -72,22 +74,27 @@ const ResponseSchema = z.object({
   notes: z.string().trim().optional().nullable(),
 });
 
-const AnswerSplitSchema = z
+/** One question's totals. Either all three counts or none (none = clear
+ *  the totals and keep only the note). */
+const CountField = z.number().int().min(0).max(MAX_CASE_COUNT).nullable();
+const AnswerCountsSchema = z
   .object({
     itemId: z.coerce.number().int().positive(),
-    response: z.enum(["pass", "fail", "na"]),
-    yesPercent: z.coerce.number().int().min(0).max(100),
-    noPercent: z.coerce.number().int().min(0).max(100),
-    naPercent: z.coerce.number().int().min(0).max(100),
-    notes: z.string().trim(),
+    yes: CountField,
+    no: CountField,
+    na: CountField,
+    notes: z.string().trim().max(4000),
   })
-  .refine((a) => a.yesPercent + a.noPercent + a.naPercent === 100, {
-    message: "Yes/No/N-A percentages must add up to 100.",
-  });
+  .refine(
+    (a) =>
+      (a.yes === null && a.no === null && a.na === null) ||
+      (a.yes !== null && a.no !== null && a.na !== null),
+    { message: "Enter Yes, No and N/A totals together." }
+  );
 
 const BulkResponsesSchema = z.object({
   auditId: z.coerce.number().int().positive(),
-  answers: z.array(AnswerSplitSchema).max(2000),
+  answers: z.array(AnswerCountsSchema).max(2000),
 });
 
 const SubmitSchema = z.object({
@@ -469,8 +476,9 @@ export async function saveResponseAction(formData: FormData) {
  * Save many answers at once — what the single "Save all answers" button
  * (and Submit) calls, instead of one round-trip per question.
  *
- * Evidence columns are deliberately untouched here: this path only ever
- * carries the Yes/No/N-A choice and the note. Per-question evidence is
+ * Each answer carries the Yes / No / N-A case totals and the note; pass or
+ * fail and the display percentages are derived from the totals here.
+ * Evidence columns are deliberately untouched. Per-question evidence is
  * uploaded through saveResponseAction, and upsertResponse's
  * update_evidence flag defaults to false so a bulk save can't wipe a file
  * the auditor already attached.
@@ -483,10 +491,10 @@ export async function saveResponsesBulkAction(input: {
   auditId: number;
   answers: {
     itemId: number;
-    response: "pass" | "fail" | "na";
-    yesPercent: number;
-    noPercent: number;
-    naPercent: number;
+    /** Case totals; all three null clears them. */
+    yes: number | null;
+    no: number | null;
+    na: number | null;
     notes: string;
   }[];
 }): Promise<{ ok: true; saved: number } | { ok: false; error: string }> {
@@ -513,13 +521,28 @@ export async function saveResponsesBulkAction(input: {
 
   try {
     for (const a of parsed.data.answers) {
+      if (a.yes === null || a.no === null || a.na === null) {
+        // No totals: save the note only (see saveResponseNoteOnly).
+        await saveResponseNoteOnly({
+          audit_id: parsed.data.auditId,
+          item_id: a.itemId,
+          notes: a.notes || null,
+        });
+        continue;
+      }
+      // Pass / fail and the display percentages are derived here, on the
+      // server, from the counts - never trusted from the browser.
+      const pct = countsToPercents(a.yes, a.no, a.na);
       await upsertResponse({
         audit_id: parsed.data.auditId,
         item_id: a.itemId,
-        response: a.response,
-        yes_percent: a.yesPercent,
-        no_percent: a.noPercent,
-        na_percent: a.naPercent,
+        response: responseForCounts(a.yes, a.no, a.na),
+        yes_count: a.yes,
+        no_count: a.no,
+        na_count: a.na,
+        yes_percent: pct?.yes ?? null,
+        no_percent: pct?.no ?? null,
+        na_percent: pct?.na ?? null,
         notes: a.notes || null,
       });
     }
