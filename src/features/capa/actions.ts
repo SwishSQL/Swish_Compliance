@@ -33,6 +33,7 @@ import {
 } from "./repository";
 import { extractAttachments } from "@/lib/attachments";
 import { notify } from "@/features/notifications/service";
+import { onCapaClosed } from "@/features/risks/triggers";
 
 const CreateSchema = z.object({
   title: z.string().trim().min(1, "Title is required"),
@@ -910,6 +911,10 @@ export async function transitionCapaAction(formData: FormData) {
     evidence_url: parsed.evidence_url ?? null,
     verified_by: next === "closed" ? user.id : null,
   });
+  // A closed CAPA linked to a risk is evidence for that risk's review.
+  if (next === "closed") {
+    await onCapaClosed(parsed.id, before.code ?? `#${parsed.id}`, user);
+  }
 
   await execute(
     `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)

@@ -1,6 +1,5 @@
 import Link from "next/link";
 import {
-  GROUP_LABEL,
   TYPE_LABEL,
   isOverdue,
   roadmapQuery,
@@ -57,6 +56,7 @@ export default function RoadmapFollowUp({
     { type: "open_capa", hint: "Same total as Reports" },
     { type: "overdue_capa", hint: "Open and past due date", alert: true },
     { type: "verification", hint: "CAPAs in review, audits to finalize" },
+    { type: "risk_treatment", hint: "Open risk treatments" },
   ];
   const filtering =
     filters.type !== null ||
@@ -97,11 +97,6 @@ export default function RoadmapFollowUp({
             </Link>
           );
         })}
-        <div className="rounded-xl border border-dashed border-gray-300 bg-gray-50/60 p-3.5">
-          <div className="text-2xl font-bold text-gray-300 leading-tight">—</div>
-          <div className="text-[11px] font-semibold text-gray-600 mt-1">{GROUP_LABEL.risk_treatment}</div>
-          <div className="text-[10px] text-gray-500 mt-0.5">Listed here once Risk Management is live</div>
-        </div>
       </div>
 
       {/* Filters */}
@@ -114,9 +109,7 @@ export default function RoadmapFollowUp({
           name="type"
           label="Work type"
           value={filters.type ?? ""}
-          options={(Object.keys(TYPE_LABEL) as RoadmapType[])
-            .filter((t) => t !== "risk_treatment")
-            .map((t) => ({ value: t, label: TYPE_LABEL[t] }))}
+          options={(Object.keys(TYPE_LABEL) as RoadmapType[]).map((t) => ({ value: t, label: TYPE_LABEL[t] }))}
         />
         <FilterSelect
           name="department"
@@ -244,8 +237,8 @@ export default function RoadmapFollowUp({
         </div>
       </div>
       <p className="text-[11px] text-gray-400 mt-2 px-1">
-        This list is read live from the audits and corrective actions themselves. Open an item
-        to update it — changes show here straight away.
+        This list is read live from the audits, corrective actions and risk treatments
+        themselves. Open an item to update it — changes show here straight away.
       </p>
     </section>
   );

@@ -21,6 +21,7 @@ import {
 } from "./repository";
 import { autoCreateCapasForAudit } from "../capa/repository";
 import { resolveScope } from "./scope";
+import { onAuditFinalized } from "@/features/risks/triggers";
 import { MAX_CASE_COUNT, countsToPercents, responseForCounts } from "./scoring";
 import { notify } from "@/features/notifications/service";
 import { extractAttachment, extractAttachments } from "@/lib/attachments";
@@ -759,6 +760,8 @@ export async function closeAuditAction(formData: FormData) {
 
   await closeAudit(id);
   await spawnCapasForFinalizedAudit(id, audit, user);
+  // Failed questions on a control that supports a risk open a risk review.
+  await onAuditFinalized(id, user);
   await execute(
     `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
      VALUES ($1, $2, 'audit:closed', 'audit', $3, $4)`,

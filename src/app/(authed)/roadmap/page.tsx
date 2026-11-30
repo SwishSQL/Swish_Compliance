@@ -1,4 +1,8 @@
 import Link from "next/link";
+import { listOpenTreatments } from "@/features/risks/repository";
+import { riskViewer } from "@/features/risks/viewer";
+import { TREATMENT_STATUS_LABEL, TREATMENT_TYPE_LABEL } from "@/features/risks/rules";
+import type { RoadmapItem } from "@/features/roadmap/items";
 import { requirePermission } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
 import { queryAll } from "@/lib/db";
@@ -78,7 +82,27 @@ export default async function RoadmapPage({
   // Follow-up items, read live from audits and CAPAs.
   const todayStr = new Date().toISOString().slice(0, 10);
   const filters = parseRoadmapFilters(sp);
-  const { items: allItems, capped } = await listRoadmapItems();
+  const { items: complianceItems, capped } = await listRoadmapItems();
+  // Risk treatments (Risk Management) — same item shape, read live.
+  const treatments = await listOpenTreatments(await riskViewer(user));
+  const treatmentItems: RoadmapItem[] = treatments.map((t) => ({
+    key: `treatment:${t.id}`,
+    group: "risk_treatment",
+    isCapa: false,
+    title: `${t.code ? `${t.code} · ` : ""}${t.title}`,
+    href: `/risks/treatments/${t.id}`,
+    source: `Risk ${t.risk_code ?? `#${t.risk_id}`} · ${TREATMENT_TYPE_LABEL[t.treatment_type]}`,
+    sourceHref: `/risks/register/${t.risk_id}`,
+    ownerId: t.owner_id,
+    ownerName: t.owner_name,
+    departmentId: t.department_id,
+    departmentName: t.department_name,
+    dueDate: t.due_date,
+    statusKey: `treatment:${t.status}`,
+    statusLabel: `Treatment — ${TREATMENT_STATUS_LABEL[t.status]}`,
+    severity: null,
+  }));
+  const allItems = [...complianceItems, ...treatmentItems];
   const followUp = sortRoadmapItems(filterRoadmapItems(allItems, filters, todayStr), todayStr);
 
   // Default to the last 30 days when no range is picked. We render the

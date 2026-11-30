@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requireUser, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
@@ -293,6 +294,7 @@ export default async function SopDetailPage({
       )}
 
       <LinkedRecordsPanel kind="sop" id={id} user={user} />
+      <LinkedRisksPanel kind="sop" id={id} user={user} />
 
       {/* Highlight the most-recent rejection comment so the current actor sees it */}
       {recentRejection && (

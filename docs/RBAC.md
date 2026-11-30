@@ -156,3 +156,25 @@ Saving a user no longer wipes their brand/domain links. That was an existing bug
 - The migration only adds.
 
 `next build` and `tsc` pass. **Not yet tested:** a run against a real database with one test user per role. Do that on a staging copy before merging.
+
+## 11. Risk Management
+
+Permissions (defaults; an admin can change them on the Permissions screen):
+
+| Permission | Granted to | Allows |
+|---|---|---|
+| `risk.view` | Admin, IBE Manager, Compliance, CEO, OPEX, Department Manager | See the register, heat map, reviews and indicators — organisation-wide for organisation-wide roles, own departments for managers |
+| `risk.edit` | IBE Manager, Compliance, Department Manager | Create risks (own departments only for managers), edit context, link controls / SOPs / CAPAs, propose assessments and treatments, add indicators, record incidents |
+| `risk.approve` | IBE Manager, CEO | Approve or return assessments and treatment decisions |
+| `risk.verify` | IBE Manager, Compliance | Verify completed treatments |
+| `risk.configure` | Admin, IBE Manager, Compliance | Matrix size, rating bands, tolerance, labels, review cycle |
+
+Record-level rules (src/features/risks/rules.ts):
+
+- The **risk owner** and the creator can always see and edit their risk, without any permission. Owners of a treatment can see its risk.
+- **Approval** never goes to the person who submitted the assessment, or who proposed the treatment.
+- **Verification** never goes to the treatment owner or the person who submitted the work.
+- The **approved residual score** changes only when a reassessment is approved. Every earlier approved assessment stays as it was.
+- A **verified treatment**, a **closed CAPA** linked to the risk, an **audit with failed questions** on a linked control, a **KRI / KCI breach** and a new **incident** each open a review request and notify the owner. None of them changes the score.
+- **History** (`risk_history`) is append-only: a database trigger refuses updates and deletes.
+- **Evidence files** download only through `/risks/files/:id`, which applies the same rule as the risk page.

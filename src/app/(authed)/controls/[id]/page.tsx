@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requirePermission, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
@@ -217,6 +218,7 @@ export default async function ControlDetailPage({
       </div>
 
       <LinkedRecordsPanel kind="control" id={id} user={user} />
+      <LinkedRisksPanel kind="control" id={id} user={user} />
 
       {/* Edit panel — native <details> collapse, no client JS. Gated to
           the same roles that may edit SOPs, plus compliance. */}

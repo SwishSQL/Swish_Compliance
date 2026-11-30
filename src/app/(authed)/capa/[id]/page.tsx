@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requireUser, canDeleteOrArchive } from "@/lib/auth/guard";
@@ -163,6 +164,7 @@ export default async function CapaDetailPage({
       </div>
 
       <LinkedRecordsPanel kind="capa" id={id} user={user} />
+      <LinkedRisksPanel kind="capa" id={id} user={user} />
 
       {/* ─── Source information (from the audit) ─── */}
       {auditor && (

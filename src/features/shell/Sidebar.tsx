@@ -12,9 +12,29 @@ type IconKey =
   | "sops" | "checklists" | "questions" | "audits" | "capa"
   | "domains" | "frameworks" | "controls" | "policies"
   | "admin-home" | "users" | "brands" | "departments" | "org-units" | "config" | "audit-logs" | "import"
-  | "logout" | "chevron-right" | "menu" | "close";
+  | "logout" | "chevron-right" | "menu" | "close"
+  | "risk" | "heatmap" | "pulse";
 
 const ICON_PATHS: Record<IconKey, React.ReactNode> = {
+  risk: (
+    <>
+      <path d="M12 3 2.5 20h19L12 3Z" />
+      <path d="M12 10v4M12 17h.01" />
+    </>
+  ),
+  heatmap: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <rect x="14" y="14" width="7" height="7" rx="1" />
+    </>
+  ),
+  pulse: (
+    <>
+      <path d="M3 12h4l2-6 4 12 2-6h6" />
+    </>
+  ),
   "my-work": (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />
@@ -250,6 +270,17 @@ const ASSURANCE: Section = {
   ],
 };
 
+const RISK_MANAGEMENT: Section = {
+  label: "Risk Management",
+  items: [
+    { href: "/risks", label: "Risk Overview", icon: "risk" },
+    { href: "/risks/register", label: "Risk Register", icon: "policies" },
+    { href: "/risks/heatmap", label: "Heat Map & Appetite", icon: "heatmap" },
+    { href: "/risks/reviews", label: "Risk Reviews", icon: "my-work" },
+    { href: "/risks/indicators", label: "Indicators & Incidents", icon: "pulse" },
+  ],
+};
+
 const ADMINISTRATION: Section = {
   label: "Administration",
   items: [
@@ -280,6 +311,9 @@ function roleLabel(role: string): string {
 }
 
 function isItemActive(pathname: string, href: string): boolean {
+  // Risk Overview is the parent path of the other risk pages; only an
+  // exact match makes it the active item.
+  if (href === "/risks") return pathname === href;
   return pathname === href || pathname.startsWith(href + "/");
 }
 
@@ -442,6 +476,7 @@ export default function Sidebar({
     keep(WORKSPACE, (href) => href === "/my-work" || has("records.view_all")),
     keep(COMPLIANCE_LIBRARY, (href) => href === "/sops" || has("grc.view")),
     ASSURANCE,
+    has("risk.view") ? RISK_MANAGEMENT : null,
     keep(ADMINISTRATION, (href) => {
       if (href === "/admin/audit-logs") return has("admin.audit_logs");
       if (href === "/admin/permissions") return has("admin.permissions");
