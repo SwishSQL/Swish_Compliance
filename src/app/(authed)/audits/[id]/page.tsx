@@ -1,4 +1,5 @@
 import { getUserScope } from "@/lib/auth/access";
+import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser, canDeleteOrArchive } from "@/lib/auth/guard";
@@ -301,6 +302,8 @@ export default async function AuditDetailPage({
             : "Submitted with no summary."}
         </div>
       </div>
+
+      <LinkedRecordsPanel kind="audit" id={id} user={user} />
 
       {/* Edit-rights notice */}
       {isClosed && (

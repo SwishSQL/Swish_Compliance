@@ -9,20 +9,27 @@
 @variant dark (&:where(.dark, .dark *));
 
 @theme {
-  /* Fresh emerald palette — lighter & more vibrant than the previous
-     forest-green scale. Used everywhere via `brand-50` … `brand-900`. */
-  --color-brand-50:  #ecfdf5;
-  --color-brand-100: #d1fae5;
-  --color-brand-500: #10b981;   /* vivid emerald — chips, indicators */
-  --color-brand-600: #059669;   /* primary button default */
-  --color-brand-700: #047857;   /* primary UI accent (links, badges) */
-  --color-brand-800: #065f46;   /* hover state */
-  --color-brand-900: #064e3b;   /* deepest accent text */
+  /* SWiSH Compliance V2 palette (design reference: the 2026 Compliance &
+     Risk prototype) — a deeper, calmer green than the old emerald scale.
+     Used everywhere via `brand-50` … `brand-900`. */
+  --color-brand-50:  #ecf8f1;
+  --color-brand-100: #dbf4e7;
+  --color-brand-200: #b5e6cc;
+  --color-brand-300: #7fd1a9;
+  --color-brand-400: #3fb784;
+  --color-brand-500: #1f9a68;   /* chips, indicators */
+  --color-brand-600: #157a54;   /* primary button default */
+  --color-brand-700: #116448;   /* primary UI accent (links, badges) */
+  --color-brand-800: #0d4f39;   /* hover state */
+  --color-brand-900: #0a3d2c;   /* deepest accent text */
+
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
 }
 
 html, body {
-  background: #f5f7f4;
-  color: #1a1a1a;
+  background: #f4f6f4;
+  color: #16261d;
   -webkit-font-smoothing: antialiased;
   /* Stop rogue elements from triggering horizontal scroll on phones */
   overflow-x: hidden;
@@ -31,7 +38,10 @@ html, body {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* Inter when installed, otherwise the platform UI font. Not downloaded:
+     the app must render the same on an offline intranet. */
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
   /* Respect notches / rounded corners when installed as a PWA on iOS */
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
@@ -111,24 +121,24 @@ main {
 /* ================================================================== */
 
 .dark {
-  /* Base canvas */
-  /* Neutral dark canvas - true black-leaning grays, no green tint. */
-  --c-bg-page:      #0a0a0a;
-  --c-bg-card:      #161616;
-  --c-bg-card-2:    #1c1c1c;   /* slightly elevated cards / headers */
+  /* Base canvas — dark neutrals with a faint green tint, so the brand
+     identity carries through (design reference palette). */
+  --c-bg-page:      #101211;
+  --c-bg-card:      #181b19;
+  --c-bg-card-2:    #1d211f;   /* slightly elevated cards / headers */
   --c-bg-input:     #1010100a;
-  --c-bg-hover:     #232323;
-  --c-bg-active:    #2c2c2c;
+  --c-bg-hover:     #232a25;
+  --c-bg-active:    #2a322d;
 
-  /* Text - neutral whites/grays. */
-  --c-text-1:       #ededed;    /* primary body text */
-  --c-text-2:       #c9c9c9;    /* secondary */
-  --c-text-3:       #989898;    /* labels */
-  --c-text-4:       #6b6b6b;    /* muted */
+  /* Text */
+  --c-text-1:       #f2f6f3;    /* primary body text */
+  --c-text-2:       #ccd6cf;    /* secondary */
+  --c-text-3:       #a1ada5;    /* labels */
+  --c-text-4:       #75827a;    /* muted */
 
   /* Lines */
-  --c-border:       #2e2e2e;
-  --c-border-soft:  #232323;
+  --c-border:       #2d3430;
+  --c-border-soft:  #232a25;
 }
 
 html.dark,
@@ -222,8 +232,8 @@ html.dark .bg-purple-50   { background-color: rgba(168, 85, 247, 0.14); }
 html.dark .bg-purple-100  { background-color: rgba(168, 85, 247, 0.22); }
 html.dark .bg-orange-50   { background-color: rgba(249, 115, 22, 0.14); }
 html.dark .bg-orange-100  { background-color: rgba(249, 115, 22, 0.22); }
-html.dark .bg-brand-50    { background-color: rgba(47, 122, 74, 0.20); }
-html.dark .bg-brand-100   { background-color: rgba(47, 122, 74, 0.32); }
+html.dark .bg-brand-50    { background-color: #162e23; }
+html.dark .bg-brand-100   { background-color: #1c3a2c; }
 
 /* Brighten colored text on tinted pills for legibility */
 html.dark .text-emerald-700 { color: #6ee7b7; }
@@ -238,8 +248,8 @@ html.dark .text-indigo-700  { color: #a5b4fc; }
 html.dark .text-indigo-800  { color: #a5b4fc; }
 html.dark .text-purple-700  { color: #d8b4fe; }
 html.dark .text-orange-700  { color: #fdba74; }
-html.dark .text-brand-700   { color: #a7d4b4; }
-html.dark .text-brand-800   { color: #a7d4b4; }
+html.dark .text-brand-700   { color: #65dfac; }
+html.dark .text-brand-800   { color: #65dfac; }
 
 /* Colored borders → match the tinted-pill convention */
 html.dark .border-emerald-200 { border-color: rgba(16, 185, 129, 0.30); }
@@ -283,3 +293,16 @@ html.dark *::-webkit-scrollbar-thumb:hover {
     margin-left: 0;
   }
 }
+
+/* ── Keyboard focus — one visible ring everywhere ─────────────────── */
+:where(a, button, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-brand-600);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+html.dark :where(a, button, summary, [tabindex]):focus-visible {
+  outline-color: #65dfac;
+}
+
+/* Numbers line up in tables and KPI cards. */
+table td, table th { font-variant-numeric: tabular-nums; }

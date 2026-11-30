@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requireUser, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
@@ -290,6 +291,8 @@ export default async function SopDetailPage({
           is in progress ({SOP_STATUS_LABEL[openRevision.status].toLowerCase()}). This version stays live until it is approved.
         </div>
       )}
+
+      <LinkedRecordsPanel kind="sop" id={id} user={user} />
 
       {/* Highlight the most-recent rejection comment so the current actor sees it */}
       {recentRejection && (

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requirePermission, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
 import DeleteEntityButton from "@/features/admin/delete/DeleteEntityButton";
@@ -214,6 +215,8 @@ export default async function ControlDetailPage({
           <Field label="Open CAPAs">{ctrl.open_capas}</Field>
         </dl>
       </div>
+
+      <LinkedRecordsPanel kind="control" id={id} user={user} />
 
       {/* Edit panel — native <details> collapse, no client JS. Gated to
           the same roles that may edit SOPs, plus compliance. */}

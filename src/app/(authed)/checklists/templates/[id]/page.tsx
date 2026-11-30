@@ -1,4 +1,5 @@
 import Link from "next/link";
+import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requirePermission, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
@@ -168,6 +169,8 @@ export default async function ChecklistTemplateDetailPage({
           </details>
         );
       })()}
+
+      <LinkedRecordsPanel kind="checklist" id={id} user={user} />
 
       {/* Items table */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden mb-3">

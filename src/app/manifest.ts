@@ -20,7 +20,7 @@ export default function manifest(): MetadataRoute.Manifest {
     display: "standalone",
     orientation: "portrait-primary",
     background_color: "#0d4530",
-    theme_color: "#047857",
+    theme_color: "#116448",
     lang: "en",
     icons: [
       // 32×32 favicon (also handy in shortcut menus)
