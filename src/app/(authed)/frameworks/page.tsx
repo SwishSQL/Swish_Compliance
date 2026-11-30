@@ -6,6 +6,7 @@ import { getUserScope, getScopedIds } from "@/lib/auth/access";
 import FilterBar from "@/features/filters/FilterBar";
 import { EmptyRow, PageIntro, Pill, PrimaryLink, Register, StatusRibbon, TitleCell } from "@/features/shell/library";
 import { frameworkMatches, idParam, loadLineage } from "@/features/filters/lineage";
+import FrameworkMapView, { ViewSwitch } from "@/features/library/FrameworkMapView";
 
 type Search = {
   search?: string;
@@ -14,11 +15,17 @@ type Search = {
   status?: string;
   department?: string;
   brand?: string;
+  /** "list" = the plain register; anything else = the Mapping view. */
+  view?: string;
+  sop?: string;
+  control?: string;
 };
 
 export default async function FrameworksPage({ searchParams }: { searchParams: Promise<Search> }) {
   const user = await requirePermission("grc.view");
   const sp = await searchParams;
+  // The Mapping view is the default way in; the plain list stays available.
+  if (sp.view !== "list") return <FrameworkMapView user={user} sp={sp} />;
   const [allFrameworks, lin] = await Promise.all([listFrameworks(), loadLineage()]);
   // Access scoping: non-privileged users only see frameworks in their
   // mapped domains.
@@ -68,7 +75,12 @@ export default async function FrameworksPage({ searchParams }: { searchParams: P
       <PageIntro
         title="Framework register"
         purpose="The compliance programmes your controls belong to. Only active frameworks are audited and reported."
-        actions={canEditSops(user) ? <PrimaryLink href="/frameworks/new">New framework</PrimaryLink> : undefined}
+        actions={
+          <>
+            <ViewSwitch current="list" />
+            {canEditSops(user) && <PrimaryLink href="/frameworks/new">New framework</PrimaryLink>}
+          </>
+        }
       />
 
       <StatusRibbon
@@ -86,7 +98,7 @@ export default async function FrameworksPage({ searchParams }: { searchParams: P
         action="/frameworks"
         search={sp.search}
         searchPlaceholder="Search by name, code, category or owner"
-        hidden={{ status: status ?? undefined }}
+        hidden={{ status: status ?? undefined, view: "list" }}
         selects={[
           { name: "domain", label: "Domain", options: lin.domains.filter((d) => visibleDomainIds.has(d.id)), value: sp.domain },
           { name: "category", label: "Category", options: categories.map((c) => ({ id: c, name: c })), value: sp.category },

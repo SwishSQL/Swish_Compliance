@@ -1,4 +1,5 @@
 import Link from "next/link";
+import SopFrameworks from "@/features/library/SopFrameworks";
 import SopRouteStepper from "@/features/sops/SopRouteStepper";
 import { RecordHeader, Pill as StatusPill, secondaryBtn } from "@/features/shell/library";
 import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
@@ -80,7 +81,8 @@ export default async function SopDetailPage({
   // Record-level access: a URL to another department's SOP is a 404.
   if (!canViewSop({ ...actor, fullScope: scope.full }, sop)) notFound();
 
-  const tab = sp.tab === "overview" || sp.tab === "feedback" || sp.tab === "links" ? sp.tab : "content";
+  const tab =
+    sp.tab === "overview" || sp.tab === "feedback" || sp.tab === "links" || sp.tab === "frameworks" ? sp.tab : "content";
   const triage = canTriageSopFeedback(user);
   const fbView: FeedbackView = sp.view === "mine" ? "mine" : "all";
   const [fbCounts, fbRows, deptRows, myDeptRow] = await Promise.all([
@@ -578,6 +580,9 @@ export default async function SopDetailPage({
           </section>
         </div>
       )}
+
+      {/* ── Frameworks: SOP → Framework → Test, with domains and controls ── */}
+      {tab === "frameworks" && <SopFrameworks sopId={id} user={user} />}
 
       {/* ── Controls & risks: the compliance chain around this SOP ──── */}
       {tab === "links" && (

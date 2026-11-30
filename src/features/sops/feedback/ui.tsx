@@ -60,6 +60,7 @@ export function SopDetailTabs({ sopId, active, feedback }: { sopId: number; acti
       active={active}
       tabs={[
         { key: "content", href: `/sops/${sopId}`, label: "Content" },
+        { key: "frameworks", href: `/sops/${sopId}?tab=frameworks`, label: "Frameworks" },
         { key: "links", href: `/sops/${sopId}?tab=links`, label: "Controls & risks" },
         { key: "overview", href: `/sops/${sopId}?tab=overview`, label: "Approval & details" },
         { key: "feedback", href: `/sops/${sopId}?tab=feedback`, label: "Feedback", n: feedback },

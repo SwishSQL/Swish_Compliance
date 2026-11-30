@@ -1,5 +1,7 @@
 import Link from "next/link";
-import { RecordHeader } from "@/features/shell/library";
+import { PathTrail, RecordHeader } from "@/features/shell/library";
+import FrameworkCoverage from "@/features/library/FrameworkCoverage";
+import { idParam, loadLibraryMap } from "@/features/library/mapping";
 import { notFound } from "next/navigation";
 import { requirePermission, canAccessAdmin, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
 import {
@@ -20,14 +22,25 @@ import { HEALTH_LABEL, HEALTH_TONE, HEALTH_DOT } from "@/features/controls/types
 
 export default async function FrameworkDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ sop?: string }>;
 }) {
   const user = await requirePermission("grc.view");
   const { id: idStr } = await params;
   const id = Number(idStr);
   const fw = await getFramework(id);
   if (!fw) notFound();
+  // The map is already filtered to what this user may see: a framework
+  // outside their scope is a 404, and only SOPs they can open are listed.
+  const libraryMap = await loadLibraryMap(user);
+  const mapFw = libraryMap.frameworks.find((f) => f.id === id);
+  if (!mapFw) notFound();
+  // SOP context (the user came from that SOP) — honoured only when the SOP
+  // really is linked to this framework and visible to the user.
+  const requestedSop = idParam((await searchParams).sop);
+  const ctxSop = requestedSop ? mapFw.sops.find((s) => s.id === requestedSop) ?? null : null;
   const controls = await listControls({ framework_id: id });
   const isAdmin = canAccessAdmin(user);
   const canLink = canEditSops(user);
@@ -100,8 +113,15 @@ export default async function FrameworkDetailPage({
       sessionLabel="Session"
       userLabel={user.displayName}
     >
+      <PathTrail
+        items={[
+          ...(ctxSop
+            ? [{ label: `${ctxSop.code ? `${ctxSop.code} ` : ""}${ctxSop.title}`, href: `/sops/${ctxSop.id}?tab=frameworks` }]
+            : [{ label: "Framework map", href: "/frameworks" }]),
+          { label: fw.name },
+        ]}
+      />
       <RecordHeader
-        back={{ href: "/frameworks", label: "Framework register" }}
         code={fw.code}
         badges={
           <>
@@ -156,6 +176,8 @@ export default async function FrameworkDetailPage({
           </>
         }
       />
+
+      <FrameworkCoverage fw={mapFw} sopId={ctxSop?.id ?? null} />
 
       {/* Reference / scope panel — shown only when populated */}
       {(fw.reference_source || fw.scope) && (
