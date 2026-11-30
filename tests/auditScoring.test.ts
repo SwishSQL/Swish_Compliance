@@ -112,3 +112,15 @@ test("migration 008 is additive, re-runnable and matches the count limit", () =>
   assert.ok(sql.includes(`BETWEEN 0 AND ${MAX_CASE_COUNT}`));
   assert.doesNotMatch(sql, /\bDROP\b|\bDELETE\b|\bUPDATE\b/i);
 });
+
+test("percentage entry: whole numbers adding up to 100, same pass rule", async () => {
+  const { parsePercentEntry } = await import("../src/features/audits/scoring.ts");
+  assert.deepEqual(parsePercentEntry("90", "10", ""), { values: { yes: 90, no: 10, na: 0 }, problem: null });
+  assert.equal(parsePercentEntry("", "", "").values, null);
+  assert.match(parsePercentEntry("80", "10", "").problem!, /90%/);
+  assert.match(parsePercentEntry("120", "0", "").problem!, /0–100|100%/);
+  assert.equal(parsePercentEntry("9.5", "", "").problem, "Whole numbers only");
+  assert.equal(evaluateCounts(90, 10, 0).result, "pass");
+  assert.equal(evaluateCounts(89, 11, 0).result, "fail");
+  assert.equal(evaluateCounts(0, 0, 100).result, "no_applicable");
+});

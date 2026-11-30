@@ -258,7 +258,6 @@ const COMPLIANCE_LIBRARY: Section = {
     { href: "/controls", label: "Controls", icon: "controls" },
     { href: "/tests", label: "Tests", icon: "tests" },
     { href: "/checklists/templates", label: "Checklists", icon: "checklists" },
-    { href: "/questions", label: "Questions", icon: "questions" },
   ],
 };
 

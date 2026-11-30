@@ -121,3 +121,26 @@ export function parseCount(raw: string): number | null | undefined {
   if (!Number.isSafeInteger(n) || n > MAX_CASE_COUNT) return undefined;
   return n;
 }
+
+/**
+ * Parse a Yes / No / N/A percentage split typed by the auditor. Blank boxes
+ * count as 0 once any box is filled; whole numbers 0–100 that add up to 100.
+ */
+export function parsePercentEntry(
+  yes: string,
+  no: string,
+  na: string
+): { values: { yes: number; no: number; na: number } | null; problem: string | null } {
+  const y = parseCount(yes);
+  const n = parseCount(no);
+  const x = parseCount(na);
+  if (y === undefined || n === undefined || x === undefined) {
+    return { values: null, problem: "Whole numbers only" };
+  }
+  if (y === null && n === null && x === null) return { values: null, problem: null };
+  const v = { yes: y ?? 0, no: n ?? 0, na: x ?? 0 };
+  if (v.yes > 100 || v.no > 100 || v.na > 100) return { values: null, problem: "Each % must be 0–100" };
+  const sum = v.yes + v.no + v.na;
+  if (sum !== 100) return { values: null, problem: `Adds up to ${sum}% — must be 100%` };
+  return { values: v, problem: null };
+}

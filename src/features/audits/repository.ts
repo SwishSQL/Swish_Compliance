@@ -466,10 +466,9 @@ export async function upsertResponse(input: {
 }
 
 /**
- * Save a question's note with no totals entered. Case counts saved earlier
- * are cleared (the auditor blanked the boxes); an older percentage-only
- * answer is left exactly as it was, so adding a note to a historical answer
- * can never change its result.
+ * Save a question's note with nothing entered: the answer (counts or
+ * percentages) is cleared because the auditor blanked the boxes, and the
+ * note is kept.
  */
 export async function saveResponseNoteOnly(input: {
   audit_id: number;
@@ -483,10 +482,10 @@ export async function saveResponseNoteOnly(input: {
         ON tgt.audit_id = src.audit_id AND tgt.item_id = src.item_id
      WHEN MATCHED THEN UPDATE SET
        notes       = src.notes,
-       response    = CASE WHEN tgt.yes_count IS NULL THEN tgt.response    END,
-       yes_percent = CASE WHEN tgt.yes_count IS NULL THEN tgt.yes_percent END,
-       no_percent  = CASE WHEN tgt.yes_count IS NULL THEN tgt.no_percent  END,
-       na_percent  = CASE WHEN tgt.yes_count IS NULL THEN tgt.na_percent  END,
+       response    = NULL,
+       yes_percent = NULL,
+       no_percent  = NULL,
+       na_percent  = NULL,
        yes_count   = NULL,
        no_count    = NULL,
        na_count    = NULL

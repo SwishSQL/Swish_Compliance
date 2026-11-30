@@ -355,8 +355,8 @@ export default async function AuditDetailPage({
             <div className="px-5 py-3 border-b border-gray-100 flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <h3 className="text-sm font-semibold text-gray-800">Audit worksheet</h3>
               <p className="text-xs text-gray-500">
-                Enter the Yes, No and N/A totals from your review workbook for each
-                question. Compliance = Yes ÷ (Yes + No); N/A is left out. A question
+                For each question enter either the Yes, No and N/A case counts from your review workbook,
+                or a Yes / No / N/A percentage split that adds up to 100. Compliance = Yes ÷ (Yes + No); N/A is left out. A question
                 passes at {FINDING_THRESHOLD_PERCENT}% or above, compared before rounding.
               </p>
             </div>

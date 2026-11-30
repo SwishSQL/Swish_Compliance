@@ -26,10 +26,16 @@ export default function Workspace({
       <header className="flex justify-between items-start px-4 sm:px-8 md:px-12 pt-5 md:pt-8 pb-4 md:pb-6 gap-4 md:gap-6">
         <div className="flex-1 min-w-0">
           <BackButton />
-          <div className="text-[10px] md:text-xs uppercase tracking-widest text-gray-500 mb-1.5 md:mb-2 mt-1.5 truncate">
-            {section}
-          </div>
-          <h1 className="text-lg md:text-xl font-semibold text-gray-900 truncate">
+          {/* Where you are (section / page), then what this page is. */}
+          <nav aria-label="Breadcrumb" className="text-xs text-gray-500 mb-1 mt-1.5 truncate">
+            {section.split(" / ").map((part, i, all) => (
+              <span key={i}>
+                <span className={i === all.length - 1 ? "text-gray-700" : undefined}>{part}</span>
+                {i < all.length - 1 && <span className="mx-1.5 text-gray-300" aria-hidden="true">/</span>}
+              </span>
+            ))}
+          </nav>
+          <h1 className="text-lg md:text-xl font-semibold tracking-[-0.01em] text-gray-900 truncate">
             {subtitle}
           </h1>
         </div>
@@ -38,8 +44,8 @@ export default function Workspace({
           {/* User card — hide the label-stack on phones to save room; the
               sidebar drawer already shows who's signed in. */}
           <div className="text-right hidden sm:block">
-            <div className="text-xs uppercase tracking-widest text-gray-500 mb-1">
-              {sessionLabel}
+            <div className="text-xs text-gray-500 mb-0.5">
+              {sessionLabel === "Session" ? "Signed in as" : sessionLabel}
             </div>
             <div className="text-sm font-semibold text-gray-900">{userLabel}</div>
           </div>

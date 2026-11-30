@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { requirePermission, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
 import {
@@ -8,7 +7,8 @@ import {
 } from "@/features/domains/repository";
 import { getUserScope } from "@/lib/auth/access";
 import DomainAccordionGrid from "@/features/domains/DomainAccordionGrid";
-import FilterBar, { STATUS_OPTIONS } from "@/features/filters/FilterBar";
+import FilterBar from "@/features/filters/FilterBar";
+import { PageIntro, PrimaryLink, StatusRibbon } from "@/features/shell/library";
 import { domainMatches, idParam, loadLineage } from "@/features/filters/lineage";
 
 type Search = { search?: string; status?: string; department?: string; brand?: string };
@@ -34,12 +34,18 @@ export default async function DomainsPage({ searchParams }: { searchParams: Prom
   const status = sp.status === "inactive" ? "inactive" : sp.status === "all" ? "all" : "active";
   const q = sp.search?.trim().toLowerCase();
   const filt = { department: idParam(sp.department), brand: idParam(sp.brand) };
-  const domains = scoped.filter(
+  const matching = scoped.filter(
     (d) =>
-      (status === "all" || (status === "active" ? d.is_active : !d.is_active)) &&
       (!q || [d.code, d.name, d.description].some((v) => v?.toLowerCase().includes(q))) &&
       domainMatches(lin, d.id, filt)
   );
+  const domains = matching.filter((d) => status === "all" || (status === "active" ? d.is_active : !d.is_active));
+  const qs = (patch: Partial<Search>) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries({ ...sp, ...patch })) if (v) p.set(k, v);
+    const str = p.toString();
+    return str ? `/domains?${str}` : "/domains";
+  };
 
   // Assemble each domain's expand-in-place data once here, server-side,
   // so DomainAccordionGrid only ever renders — it never fetches.
@@ -64,31 +70,33 @@ export default async function DomainsPage({ searchParams }: { searchParams: Prom
   return (
     <Workspace
       section="Compliance Library / Domains"
-      subtitle={`Compliance domains (${domains.length})`}
+      subtitle="Domains"
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      <div className="flex items-start justify-between gap-4 mb-4">
-        <p className="text-sm text-gray-600 max-w-2xl">
-          Domains group frameworks by responsibility area. Click a domain to
-          expand it and see every framework, SOP and department linked to it.
-        </p>
-        {canEditSops(user) && (
-          <Link
-            href="/domains/new"
-            className="shrink-0 inline-flex items-center gap-1.5 bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
-          >
-            + New Domain
-          </Link>
-        )}
-      </div>
+      <PageIntro
+        title="Domains"
+        purpose="Areas of responsibility. Each groups the frameworks, SOPs and departments it covers — open one to see them."
+        actions={canEditSops(user) ? <PrimaryLink href="/domains/new">New domain</PrimaryLink> : undefined}
+      />
+
+      <StatusRibbon
+        noun="domains"
+        total={matching.length}
+        active={status === "all" ? null : status}
+        allHref={qs({ status: "all" })}
+        items={[
+          { key: "active", label: "Active", tone: "green", n: matching.filter((d) => d.is_active).length, href: qs({ status: undefined }) },
+          { key: "inactive", label: "Inactive", tone: "grey", n: matching.filter((d) => !d.is_active).length, href: qs({ status: "inactive" }) },
+        ]}
+      />
 
       <FilterBar
         action="/domains"
         search={sp.search}
-        searchPlaceholder="Search by domain name, code or description…"
+        searchPlaceholder="Search by name, code or description"
+        hidden={{ status: sp.status }}
         selects={[
-          { name: "status", label: "Status", options: [...STATUS_OPTIONS, { id: "all", name: "Any status" }], value: sp.status },
           { name: "department", label: "Department", options: lin.departments, value: sp.department },
           { name: "brand", label: "Brand", options: lin.brands, value: sp.brand },
         ]}
@@ -97,8 +105,9 @@ export default async function DomainsPage({ searchParams }: { searchParams: Prom
 
       {domains.length === 0 && (
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-12 text-center text-gray-400">
-          No domains yet. Create the first one to start grouping frameworks by
-          responsibility area.
+          {matching.length === 0
+            ? "No domains match these filters."
+            : "No domains with this status. Pick another status above."}
         </div>
       )}
 

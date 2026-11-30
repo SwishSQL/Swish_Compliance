@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RecordHeader } from "@/features/shell/library";
 import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
@@ -160,62 +161,49 @@ export default async function ControlDetailPage({
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      {/* Header */}
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-4">
-        <div className="flex items-start justify-between gap-4 mb-3">
-          <div>
-            <div className="flex items-center gap-3 mb-2">
-              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${HEALTH_TONE[ctrl.health_status]}`}>
-                <span className={`w-1.5 h-1.5 rounded-full ${HEALTH_DOT[ctrl.health_status]}`} />
-                {HEALTH_LABEL[ctrl.health_status]}
-              </span>
-              {ctrl.framework_name && (
-                <Link href={`/frameworks/${ctrl.framework_id}`} className="text-xs text-brand-700 hover:underline">
-                  {ctrl.framework_name}
-                </Link>
-              )}
-            </div>
-            <div className="mb-2">
-              <ControlRatesBadges rates={controlRates} detailed />
-            </div>
-            <h2 className="text-lg font-bold text-gray-900 mb-1">{ctrl.name}</h2>
-            {ctrl.description && <p className="text-xs text-gray-600 max-w-3xl">{ctrl.description}</p>}
-          </div>
-          {canDeleteOrArchive(user) && (
-            <DeleteEntityButton entityType="control" entityId={ctrl.id} label="Control" />
-          )}
-        </div>
-        <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-2 text-sm pt-3 border-t border-gray-100">
-          <Field label="Domain">
-            {lineage?.domain_id ? (
-              <Link href={`/domains/${lineage.domain_id}`} className="text-brand-700 hover:underline">
-                {lineage.domain_name}
-              </Link>
-            ) : "—"}
-          </Field>
-          <Field label="Framework">
-            {ctrl.framework_id ? (
+      <RecordHeader
+        back={{ href: "/controls", label: "Control register" }}
+        code={ctrl.code}
+        badges={
+          <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium border ${HEALTH_TONE[ctrl.health_status]}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${HEALTH_DOT[ctrl.health_status]}`} aria-hidden="true" />
+            {HEALTH_LABEL[ctrl.health_status]}
+          </span>
+        }
+        title={ctrl.name}
+        summary={ctrl.description}
+        facts={[
+          {
+            label: "Domain",
+            value: lineage?.domain_id ? (
+              <Link href={`/domains/${lineage.domain_id}`} className="text-brand-700 hover:underline">{lineage.domain_name}</Link>
+            ) : "—",
+          },
+          {
+            label: "Framework",
+            value: ctrl.framework_id ? (
               <Link href={`/frameworks/${ctrl.framework_id}`} className="text-brand-700 hover:underline">
                 {ctrl.framework_name ?? ctrl.framework_code}
               </Link>
-            ) : "—"}
-          </Field>
-          <Field label="Category">{ctrl.category ?? "—"}</Field>
-          <Field label="Control type">{ctrl.control_type ?? "—"}</Field>
-          <Field label="Frequency">{ctrl.frequency ?? "—"}</Field>
-          <Field label="Risk weight">
-            {ctrl.risk_weight ? (
-              <span className={`inline-flex items-center gap-1.5`}>
-                <span className="font-bold tabular-nums">{ctrl.risk_weight}</span>
-                <span className="text-gray-400 text-xs">/ 5</span>
-              </span>
-            ) : "—"}
-          </Field>
-          <Field label="Linked SOPs">{ctrl.linked_sops}</Field>
-          <Field label="Linked checks">{ctrl.linked_checks}</Field>
-          <Field label="Open CAPAs">{ctrl.open_capas}</Field>
-        </dl>
-      </div>
+            ) : "—",
+          },
+          { label: "Type", value: ctrl.control_type ?? "—" },
+          { label: "Frequency", value: ctrl.frequency ?? "—" },
+          { label: "Risk weight", value: ctrl.risk_weight ? `${ctrl.risk_weight} of 5` : "—" },
+          {
+            label: "Linked",
+            value: `${ctrl.linked_sops} SOP${ctrl.linked_sops === 1 ? "" : "s"}, ${ctrl.linked_checks} test${ctrl.linked_checks === 1 ? "" : "s"}, ${ctrl.open_capas} open CAPA${ctrl.open_capas === 1 ? "" : "s"}`,
+          },
+        ]}
+        actions={
+          <>
+            <ControlRatesBadges rates={controlRates} detailed />
+            <span className="ml-auto">
+              {canDeleteOrArchive(user) && <DeleteEntityButton entityType="control" entityId={ctrl.id} label="Control" />}
+            </span>
+          </>
+        }
+      />
 
       <LinkedRecordsPanel kind="control" id={id} user={user} />
       <LinkedRisksPanel kind="control" id={id} user={user} />
@@ -539,15 +527,6 @@ export default async function ControlDetailPage({
         ← Back to all controls
       </Link>
     </Workspace>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <dt className="text-xs uppercase tracking-wider text-gray-500 mb-0.5">{label}</dt>
-      <dd className="text-gray-900">{children}</dd>
-    </div>
   );
 }
 
