@@ -6,143 +6,171 @@ import ControlRatesBadges from "@/features/controls/ControlRatesBadges";
 import { listFrameworks } from "@/features/frameworks/repository";
 import { getUserScope, getScopedIds } from "@/lib/auth/access";
 import { recomputeAllControlsAction } from "@/features/controls/actions";
+import { HEALTH_LABEL, HEALTH_TONE, HEALTH_DOT, type ControlHealth } from "@/features/controls/types";
 import {
-  HEALTH_LABEL,
-  HEALTH_TONE,
-  HEALTH_DOT,
-  type ControlHealth,
-} from "@/features/controls/types";
+  EmptyRow,
+  PageIntro,
+  Pill,
+  PrimaryLink,
+  Register,
+  StatusRibbon,
+  TitleCell,
+  secondaryBtn,
+  type RibbonTone,
+} from "@/features/shell/library";
 
-export default async function ControlsPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ search?: string; health?: ControlHealth; framework?: string }>;
-}) {
+const HEALTH_ORDER: { key: ControlHealth; tone: RibbonTone }[] = [
+  { key: "failing", tone: "red" },
+  { key: "at_risk", tone: "amber" },
+  { key: "healthy", tone: "green" },
+  { key: "unknown", tone: "grey" },
+];
+
+type Search = { search?: string; health?: string; framework?: string };
+
+export default async function ControlsPage({ searchParams }: { searchParams: Promise<Search> }) {
   const user = await requirePermission("grc.view");
   const sp = await searchParams;
-  const allControls = await listControls({
-    search: sp.search,
-    health: sp.health,
-    framework_id: sp.framework ? Number(sp.framework) : undefined,
-  });
+  const frameworkId = sp.framework && /^\d+$/.test(sp.framework) ? Number(sp.framework) : undefined;
+  const health = HEALTH_ORDER.some((h) => h.key === sp.health) ? (sp.health as ControlHealth) : undefined;
+
+  // All controls for the ribbon counts; the health filter is applied below.
+  const allControls = await listControls({ search: sp.search, framework_id: frameworkId });
   // Access scoping: non-privileged users only see controls under
   // frameworks in their mapped domains.
   const scope = await getUserScope(user.id, user);
   const scopedIds = await getScopedIds(scope);
-  const controls = scopedIds
-    ? allControls.filter(
-        (c) => c.framework_id != null && scopedIds.frameworkIds.includes(c.framework_id)
-      )
+  const scoped = scopedIds
+    ? allControls.filter((c) => c.framework_id != null && scopedIds.frameworkIds.includes(c.framework_id))
     : allControls;
-  const frameworks = await listFrameworks();
-  const rates = await listControlRates();
+  const controls = health ? scoped.filter((c) => c.health_status === health) : scoped;
+  const [frameworks, rates] = await Promise.all([listFrameworks(), listControlRates()]);
+
+  const qs = (patch: Partial<Search>) => {
+    const p = new URLSearchParams();
+    const next = { search: sp.search, framework: sp.framework, health, ...patch };
+    for (const [k, v] of Object.entries(next)) if (v) p.set(k, v);
+    const s = p.toString();
+    return s ? `/controls?${s}` : "/controls";
+  };
+  const filtering = !!sp.search || !!frameworkId;
 
   return (
     <Workspace
       section="Compliance Library / Controls"
-      subtitle={`Reusable compliance controls (${controls.length})`}
+      subtitle="Controls"
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 mb-4 flex items-center gap-3 justify-between flex-wrap">
-        <form method="get" className="flex items-center gap-2 flex-1 max-w-2xl">
+      <PageIntro
+        title="Control register"
+        purpose="The checks that keep each framework in place. Health comes from the latest audit answers and test results."
+        actions={
+          <>
+            <form action={recomputeAllControlsAction}>
+              <button className={secondaryBtn} title="Recalculate every control's health from the latest audits and tests">
+                Recalculate health
+              </button>
+            </form>
+            {canEditSops(user) && <PrimaryLink href="/controls/new">New control</PrimaryLink>}
+          </>
+        }
+      />
+
+      <StatusRibbon
+        noun="controls"
+        total={scoped.length}
+        active={health ?? null}
+        allHref={qs({ health: undefined })}
+        items={HEALTH_ORDER.map((h) => ({
+          key: h.key,
+          label: HEALTH_LABEL[h.key],
+          tone: h.tone,
+          n: scoped.filter((c) => c.health_status === h.key).length,
+          href: qs({ health: h.key }),
+        }))}
+      />
+
+      <form method="get" action="/controls" className="flex flex-wrap items-end gap-2 mb-3">
+        {health && <input type="hidden" name="health" value={health} />}
+        <label className="flex-1 min-w-[220px] max-w-md">
+          <span className="sr-only">Search controls</span>
           <input
-            type="text"
+            type="search"
             name="search"
             defaultValue={sp.search ?? ""}
-            placeholder="Search…"
-            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+            placeholder="Search by name or code"
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-500"
           />
+        </label>
+        <label>
+          <span className="sr-only">Framework</span>
           <select
             name="framework"
             defaultValue={sp.framework ?? ""}
-            className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+            className="max-w-[280px] px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand-500"
           >
             <option value="">All frameworks</option>
             {frameworks.map((f) => (
               <option key={f.id} value={f.id}>{f.name}</option>
             ))}
           </select>
-          <select
-            name="health"
-            defaultValue={sp.health ?? ""}
-            className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-          >
-            <option value="">All health</option>
-            <option value="failing">Failing</option>
-            <option value="at_risk">At risk</option>
-            <option value="healthy">Healthy</option>
-            <option value="unknown">Not measured</option>
-          </select>
-          <button className="px-3 py-2 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm">Filter</button>
-        </form>
-        <div className="flex gap-2">
-          <form action={recomputeAllControlsAction}>
-            <button className="px-3 py-2 border border-gray-300 hover:bg-gray-50 rounded-lg text-sm">
-              ↻ Recompute health
-            </button>
-          </form>
-          {canEditSops(user) && (
-            <Link
-              href="/controls/new"
-              className="bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
-            >
-              + New Control
-            </Link>
-          )}
-        </div>
-      </div>
+        </label>
+        <button type="submit" className={secondaryBtn}>Search</button>
+        {filtering && (
+          <Link href={qs({ search: undefined, framework: undefined })} className="text-sm text-gray-500 hover:text-gray-800 px-2 py-2">
+            Clear
+          </Link>
+        )}
+      </form>
 
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-50 text-gray-600 text-xs uppercase tracking-wider">
-            <tr>
-              <th className="text-left px-5 py-3 font-medium">Name</th>
-              <th className="text-left px-5 py-3 font-medium">Framework</th>
-              <th className="text-left px-5 py-3 font-medium">Owner</th>
-              <th className="text-left px-5 py-3 font-medium">Health</th>
-              <th className="text-left px-5 py-3 font-medium">Success / Failure / N/A</th>
-              <th className="text-left px-5 py-3 font-medium">Linked</th>
+      <Register footer={`Showing ${controls.length} of ${scoped.length} controls`}>
+        <thead>
+          <tr>
+            <th>Control</th>
+            <th>Framework</th>
+            <th>Owner</th>
+            <th>Health</th>
+            <th title="Share of Yes, No and N/A across this control's audit answers">Audit answers</th>
+            <th>Linked</th>
+          </tr>
+        </thead>
+        <tbody>
+          {controls.length === 0 && (
+            <EmptyRow cols={6}>
+              {filtering || health ? "No controls match these filters." : "No controls yet."}
+            </EmptyRow>
+          )}
+          {controls.map((c) => (
+            <tr key={c.id}>
+              <td>
+                <TitleCell href={`/controls/${c.id}`} code={c.code} title={c.name} />
+              </td>
+              <td className="text-gray-700 max-w-[240px]">
+                {c.framework_name ? (
+                  <Link href={`/frameworks/${c.framework_id}`} className="hover:underline">{c.framework_name}</Link>
+                ) : (
+                  <span className="text-gray-400">None</span>
+                )}
+              </td>
+              <td className="text-gray-700">{c.owner_name ?? <span className="text-gray-400">—</span>}</td>
+              <td>
+                <Pill tone={HEALTH_TONE[c.health_status]}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${HEALTH_DOT[c.health_status]}`} aria-hidden="true" />
+                  {HEALTH_LABEL[c.health_status]}
+                </Pill>
+              </td>
+              <td>
+                <ControlRatesBadges rates={rates.get(c.id)} />
+              </td>
+              <td className="text-gray-600 whitespace-nowrap">
+                {c.linked_sops} SOP{c.linked_sops === 1 ? "" : "s"}, {c.linked_checks} test{c.linked_checks === 1 ? "" : "s"}
+                {c.open_capas > 0 && <span className="text-amber-800">, {c.open_capas} open CAPA{c.open_capas === 1 ? "" : "s"}</span>}
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {controls.length === 0 && (
-              <tr>
-                <td colSpan={6} className="px-5 py-12 text-center text-gray-400">
-                  No controls match the filter.
-                </td>
-              </tr>
-            )}
-            {controls.map((c) => (
-              <tr key={c.id} className="border-t border-gray-100 hover:bg-gray-50">
-                <td className="px-5 py-3">
-                  <Link href={`/controls/${c.id}`} className="font-medium text-brand-700 hover:underline">
-                    {c.name}
-                  </Link>
-                </td>
-                <td className="px-5 py-3 text-gray-600 text-xs">
-                  {c.framework_name ? (
-                    <Link href={`/frameworks/${c.framework_id}`} className="hover:underline">{c.framework_name}</Link>
-                  ) : "—"}
-                </td>
-                <td className="px-5 py-3 text-gray-600">{c.owner_name ?? "—"}</td>
-                <td className="px-5 py-3">
-                  <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium border ${HEALTH_TONE[c.health_status]}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full ${HEALTH_DOT[c.health_status]}`} />
-                    {HEALTH_LABEL[c.health_status]}
-                  </span>
-                </td>
-                <td className="px-5 py-3">
-                  <ControlRatesBadges rates={rates.get(c.id)} />
-                </td>
-                <td className="px-5 py-3 text-xs text-gray-500">
-                  {c.linked_sops} SOPs · {c.linked_checks} checks · {c.open_capas} CAPAs
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+          ))}
+        </tbody>
+      </Register>
     </Workspace>
   );
 }

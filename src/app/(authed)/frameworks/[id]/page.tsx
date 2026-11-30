@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RecordHeader } from "@/features/shell/library";
 import { notFound } from "next/navigation";
 import { requirePermission, canAccessAdmin, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
 import {
@@ -99,70 +100,62 @@ export default async function FrameworkDetailPage({
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      {/* Header */}
-      <div className={`bg-white rounded-2xl border shadow-sm p-6 mb-4 ${
-        fw.is_active ? "border-emerald-300 ring-1 ring-emerald-200" : "border-gray-200"
-      }`}>
-        <div className="flex items-start justify-between gap-4 mb-3">
-          <div>
-            <div className="flex items-center gap-3 mb-2">
-              {fw.is_active ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Active
-                </span>
-              ) : (
-                <span className="text-xs text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full">Inactive</span>
-              )}
-              {fw.category && <span className="text-xs text-brand-700">{fw.category}</span>}
-            </div>
-            <h2 className="text-xl font-bold text-gray-900 mb-1">{fw.name}</h2>
-            {fw.description && <p className="text-sm text-gray-600 max-w-3xl">{fw.description}</p>}
-          </div>
-
-          <div className="flex items-center gap-2">
+      <RecordHeader
+        back={{ href: "/frameworks", label: "Framework register" }}
+        code={fw.code}
+        badges={
+          <>
+            {fw.is_active ? (
+              <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium border bg-emerald-50 text-emerald-700 border-emerald-200">Active</span>
+            ) : (
+              <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium border bg-gray-100 text-gray-600 border-gray-200">Not active</span>
+            )}
+            {fw.category && <span className="text-gray-600">{fw.category}</span>}
+          </>
+        }
+        title={fw.name}
+        summary={fw.description}
+        facts={[
+          {
+            label: "Domain",
+            value: domain ? (
+              <Link href={`/domains/${domain.id}`} className="text-brand-700 hover:underline">{domain.name}</Link>
+            ) : "—",
+          },
+          { label: "Controls", value: `${fw.active_control_count} active of ${fw.control_count}` },
+          { label: "Audit frequency", value: fw.audit_frequency ?? fw.review_frequency ?? "—" },
+          { label: "Owner", value: fw.owner_name ?? fw.owner_label ?? "—" },
+          {
+            label: "Activated",
+            value: fw.activated_at
+              ? `${new Date(fw.activated_at).toLocaleDateString()}${fw.activated_by_name ? ` by ${fw.activated_by_name}` : ""}`
+              : "Not yet",
+          },
+        ]}
+        actions={
+          <>
             {isAdmin && (
               <form action={toggleFrameworkAction}>
                 <input type="hidden" name="id" value={fw.id} />
                 <input type="hidden" name="activate" value={fw.is_active ? "" : "true"} />
                 <button
                   type="submit"
-                  className={`px-4 py-2 text-sm font-medium rounded-lg ${
+                  className={
                     fw.is_active
-                      ? "bg-gray-100 hover:bg-gray-200 text-gray-700"
-                      : "bg-brand-700 hover:bg-brand-800 text-white"
-                  }`}
+                      ? "inline-flex items-center bg-white hover:bg-gray-50 text-gray-800 border border-gray-300 px-3.5 py-2 rounded-lg text-sm font-medium"
+                      : "inline-flex items-center bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
+                  }
                 >
-                  {fw.is_active ? "Deactivate" : "Activate"}
+                  {fw.is_active ? "Deactivate framework" : "Activate framework"}
                 </button>
               </form>
             )}
-            {canDeleteOrArchive(user) && (
-              <DeleteEntityButton entityType="framework" entityId={fw.id} label="Framework" />
-            )}
-          </div>
-        </div>
-
-        <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 text-sm pt-3 border-t border-gray-100">
-          <Field label="Domain">
-            {domain ? (
-              <Link href={`/domains/${domain.id}`} className="text-brand-700 hover:underline">
-                {domain.name}
-              </Link>
-            ) : "—"}
-          </Field>
-          <Field label="Controls">{fw.control_count} ({fw.active_control_count} active)</Field>
-          {/* Prefer audit_frequency (from migration 031) over the legacy
-              review_frequency. Fall back so older imported frameworks
-              that only have review_frequency still display something. */}
-          <Field label="Audit frequency">
-            {fw.audit_frequency ?? fw.review_frequency ?? "—"}
-          </Field>
-          <Field label="Activated">
-            {fw.activated_at ? new Date(fw.activated_at).toLocaleDateString() : "—"}
-            {fw.activated_by_name && <div className="text-xs text-gray-500">by {fw.activated_by_name}</div>}
-          </Field>
-        </dl>
-      </div>
+            <span className="ml-auto">
+              {canDeleteOrArchive(user) && <DeleteEntityButton entityType="framework" entityId={fw.id} label="Framework" />}
+            </span>
+          </>
+        }
+      />
 
       {/* Reference / scope panel — shown only when populated */}
       {(fw.reference_source || fw.scope) && (
@@ -350,11 +343,3 @@ export default async function FrameworkDetailPage({
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <dt className="text-xs uppercase tracking-wider text-gray-500 mb-0.5">{label}</dt>
-      <dd className="text-gray-900">{children}</dd>
-    </div>
-  );
-}

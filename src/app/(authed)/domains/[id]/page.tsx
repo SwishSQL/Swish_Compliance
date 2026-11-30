@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { RecordHeader } from "@/features/shell/library";
 import { notFound } from "next/navigation";
 import { requirePermission, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
 import { linkDomainToSopAction, unlinkDomainFromSopAction } from "@/features/sops/linkActions";
@@ -88,35 +89,27 @@ export default async function DomainDetailPage({
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      {/* Domain header */}
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="text-[10px] uppercase tracking-[0.2em] text-gray-400 font-semibold mb-1">
-              Domain
-            </div>
-            <h2 className="text-2xl font-bold text-gray-900 mb-2">
-              {domain.name}
-            </h2>
-            {domain.description && (
-              <p className="text-sm text-gray-600 max-w-3xl">
-                {domain.description}
-              </p>
-            )}
-          </div>
-          <div className="shrink-0 flex items-center gap-3">
-            <Link
-              href="/domains"
-              className="text-sm text-gray-500 hover:text-gray-700"
-            >
-              ← All domains
-            </Link>
-            {canDeleteOrArchive(user) && (
+      <RecordHeader
+        back={{ href: "/domains", label: "Domains" }}
+        code={domain.code}
+        badges={
+          domain.is_active ? (
+            <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium border bg-emerald-50 text-emerald-700 border-emerald-200">Active</span>
+          ) : (
+            <span className="inline-flex px-2 py-0.5 rounded-full text-xs font-medium border bg-gray-100 text-gray-600 border-gray-200">Inactive</span>
+          )
+        }
+        title={domain.name}
+        summary={domain.description}
+        facts={[]}
+        actions={
+          canDeleteOrArchive(user) ? (
+            <span className="ml-auto">
               <DeleteEntityButton entityType="domain" entityId={domain.id} label="Domain" />
-            )}
-          </div>
-        </div>
-      </div>
+            </span>
+          ) : undefined
+        }
+      />
 
       {/* How to audit this domain — the workbook's review guidance
           (migration 049). Only rendered for domains that carry it; hand-

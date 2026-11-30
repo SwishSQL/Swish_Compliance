@@ -306,3 +306,35 @@ html.dark :where(a, button, summary, [tabindex]):focus-visible {
 
 /* Numbers line up in tables and KPI cards. */
 table td, table th { font-variant-numeric: tabular-nums; }
+
+/* ── Registers and tables: sentence-case headers, calm rules ─────────
+   Outside any @layer, so it wins over the uppercase / tracking utilities
+   still written on older table headers. */
+table thead th {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #4b5b52;
+}
+html.dark table thead th { color: var(--c-text-3); }
+table.register thead { background: #f7f9f7; }
+html.dark table.register thead { background: var(--c-bg-card-2); }
+table.register th { text-align: left; padding: 10px 16px; white-space: nowrap; }
+table.register td { padding: 12px 16px; vertical-align: top; }
+table.register tbody tr { border-top: 1px solid #edf1ee; }
+html.dark table.register tbody tr { border-top-color: var(--c-border-soft); }
+table.register tbody tr:hover { background: #f8faf8; }
+html.dark table.register tbody tr:hover { background: var(--c-bg-hover); }
+
+/* ── Small labels: sentence case everywhere ───────────────────────────
+   Older pages tag section labels as 10px uppercase with wide tracking.
+   Read them as normal small text instead — easier to scan, and calmer
+   next to the data they label. Status badges keep their own styling. */
+.text-\[10px\].uppercase[class*="tracking-"],
+.text-xs.uppercase[class*="tracking-wide"],
+.text-xs.uppercase[class*="tracking-widest"] {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 12px;
+}

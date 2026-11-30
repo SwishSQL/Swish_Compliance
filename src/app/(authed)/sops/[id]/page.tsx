@@ -1,4 +1,6 @@
 import Link from "next/link";
+import SopRouteStepper from "@/features/sops/SopRouteStepper";
+import { RecordHeader, Pill as StatusPill, secondaryBtn } from "@/features/shell/library";
 import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
@@ -78,7 +80,7 @@ export default async function SopDetailPage({
   // Record-level access: a URL to another department's SOP is a 404.
   if (!canViewSop({ ...actor, fullScope: scope.full }, sop)) notFound();
 
-  const tab = sp.tab === "overview" || sp.tab === "feedback" ? sp.tab : "content";
+  const tab = sp.tab === "overview" || sp.tab === "feedback" || sp.tab === "links" ? sp.tab : "content";
   const triage = canTriageSopFeedback(user);
   const fbView: FeedbackView = sp.view === "mine" ? "mine" : "all";
   const [fbCounts, fbRows, deptRows, myDeptRow] = await Promise.all([
@@ -174,75 +176,44 @@ export default async function SopDetailPage({
       sessionLabel="Session"
       userLabel={user.displayName}
     >
-      {/* Header card */}
-      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8 mb-4">
-        <div className="flex items-start justify-between gap-6 mb-6">
-          <div className="flex-1">
-            <div className="flex items-center gap-3 mb-2 flex-wrap">
-              <span
-                className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border ${SOP_STATUS_TONE[sop.status]}`}
-              >
-                {SOP_STATUS_LABEL[sop.status]}
-              </span>
-              <span className="text-xs text-gray-500">v{sop.version}</span>
-              {locked && (
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-                  🔒 Locked — read only
-                </span>
-              )}
-            </div>
-            <h2 className="text-2xl font-bold text-gray-900">{sop.title}</h2>
-            {sop.description && (
-              <p className="text-gray-600 mt-2 whitespace-pre-line">{sop.description}</p>
-            )}
-          </div>
-
-          {sop.file_url && (
-            <a
-              href={sop.file_url}
-              target="_blank"
-              rel="noreferrer"
-              className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-sm font-medium whitespace-nowrap"
-            >
-              Open external link ↗
-            </a>
-          )}
-        </div>
-
-        {/* Attachment (if any) */}
-        {sop.attachment_data_url && (
-          <div className="mb-6">
-            <AttachmentDisplay
-              dataUrl={sop.attachment_data_url}
-              name={sop.attachment_name}
-              mime={sop.attachment_mime}
-            />
-          </div>
-        )}
-
-        <div className="flex items-center gap-4">
-          <Link href="/sops" className="text-sm text-gray-500 hover:text-gray-700">
-            ← Back to list
-          </Link>
-          {/* Edit button — visible only when the current role + status combo
-              allows content edits (matches the canEditSopFields gate in
-              the action). Locked statuses (approved / archived) hide it. */}
-          <div className="ml-auto flex items-center gap-2">
+      <RecordHeader
+        back={{ href: "/sops", label: "SOP register" }}
+        code={sop.code}
+        badges={
+          <>
+            <StatusPill tone={SOP_STATUS_TONE[sop.status]}>{SOP_STATUS_LABEL[sop.status]}</StatusPill>
+            <span className="text-gray-500 tabular-nums">Version {sop.version}</span>
+            {locked && <span className="text-emerald-700">Locked, read only</span>}
+          </>
+        }
+        title={sop.title}
+        summary={sop.description}
+        facts={[
+          {
+            label: "Applies to",
+            value: sop.is_all_departments
+              ? "All departments"
+              : sop.department_names.length > 0
+                ? sop.department_names.join(", ")
+                : "Not set",
+          },
+          { label: "Brand", value: sop.brand_name ?? "All brands" },
+          { label: "Owner", value: sop.owner_name ?? "—" },
+          { label: "Effective", value: formatDate(sop.effective_date) },
+          { label: "Next review", value: formatDate(sop.review_date) },
+          { label: "Approved", value: sop.approved_at ? `${formatDate(sop.approved_at)}${sop.approved_by_name ? ` by ${sop.approved_by_name}` : ""}` : "Not yet" },
+        ]}
+        actions={
+          <>
             {canEditSopFields(actor, sop) && (
-              <Link
-                href={`/sops/${sop.id}/edit`}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-brand-50 text-brand-700 border border-brand-200 hover:bg-brand-100"
-              >
-                ✏️ Edit SOP
+              <Link href={`/sops/${sop.id}/edit`} className="inline-flex items-center bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium">
+                Edit SOP
               </Link>
             )}
             {sop.status === "approved" && canEditAttachment && (
               openRevision ? (
-                <Link
-                  href={`/sops/${openRevision.id}`}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
-                >
-                  ✏️ Open new version v{openRevision.version}
+                <Link href={`/sops/${openRevision.id}`} className={secondaryBtn}>
+                  Open new version v{openRevision.version}
                 </Link>
               ) : (
                 <form action={reviseSopAction}>
@@ -250,27 +221,37 @@ export default async function SopDetailPage({
                   <button
                     type="submit"
                     title="Creates a draft copy (next version) that goes through approval; this version stays live until then."
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-brand-50 text-brand-700 border border-brand-200 hover:bg-brand-100"
+                    className={secondaryBtn}
                   >
-                    ✏️ Edit SOP (new version)
+                    Start a new version
                   </button>
                 </form>
               )
             )}
             {canEditAttachment && (
-              <Link
-                href={`/sops/${sop.id}?tab=overview#files`}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"
-              >
-                🔗 Link &amp; file
+              <Link href={`/sops/${sop.id}?tab=overview#files`} className={secondaryBtn}>
+                Manage link and file
               </Link>
             )}
-            {canDeleteOrArchive(user) && (
-              <DeleteEntityButton entityType="sop" entityId={sop.id} label="SOP" />
+            {sop.file_url && (
+              <a href={sop.file_url} target="_blank" rel="noreferrer" className={secondaryBtn}>
+                Open external document
+              </a>
             )}
-          </div>
+            <span className="ml-auto">
+              {canDeleteOrArchive(user) && <DeleteEntityButton entityType="sop" entityId={sop.id} label="SOP" />}
+            </span>
+          </>
+        }
+      />
+
+      {sop.attachment_data_url && (
+        <div className="mb-4">
+          <AttachmentDisplay dataUrl={sop.attachment_data_url} name={sop.attachment_name} mime={sop.attachment_mime} />
         </div>
-      </div>
+      )}
+
+      <SopRouteStepper status={sop.status} route={sop.workflow_route} />
 
       {revisedFrom && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-4 text-sm text-amber-900">
@@ -292,9 +273,6 @@ export default async function SopDetailPage({
           is in progress ({SOP_STATUS_LABEL[openRevision.status].toLowerCase()}). This version stays live until it is approved.
         </div>
       )}
-
-      <LinkedRecordsPanel kind="sop" id={id} user={user} />
-      <LinkedRisksPanel kind="sop" id={id} user={user} />
 
       {/* Highlight the most-recent rejection comment so the current actor sees it */}
       {recentRejection && (
@@ -365,14 +343,6 @@ export default async function SopDetailPage({
             Click any action — a popup will ask you for the comment that will be
             stored in the approval history.
           </p>
-        </div>
-      )}
-
-      {/* Locked banner */}
-      {locked && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 mb-4 text-sm text-emerald-800">
-          🔒 This SOP has been given final approval by the CEO and is now locked.
-          No further modifications are allowed by any user.
         </div>
       )}
 
@@ -607,6 +577,14 @@ export default async function SopDetailPage({
             })}
           </section>
         </div>
+      )}
+
+      {/* ── Controls & risks: the compliance chain around this SOP ──── */}
+      {tab === "links" && (
+        <>
+          <LinkedRecordsPanel kind="sop" id={id} user={user} />
+          <LinkedRisksPanel kind="sop" id={id} user={user} />
+        </>
       )}
 
       {/* ── Feedback: record a comment, see everyone's ─────────────── */}
