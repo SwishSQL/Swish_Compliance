@@ -41,14 +41,36 @@ const SPREADSHEET_MIME_BY_EXTENSION: Record<string, string> = {
   csv: "text/csv",
 };
 
+/**
+ * Files that could run code when opened from the app (web pages, scripts,
+ * programs). Everything else is accepted as evidence: PDFs, Office files,
+ * images, archives, audio / video, text and so on.
+ */
+const BLOCKED_EXTENSIONS = new Set([
+  "exe", "msi", "msp", "bat", "cmd", "com", "scr", "pif", "cpl", "dll", "sys",
+  "ps1", "psm1", "vbs", "vbe", "js", "mjs", "cjs", "jse", "wsf", "wsh", "hta",
+  "jar", "sh", "bash", "php", "asp", "aspx", "jsp", "cgi", "lnk", "reg", "inf",
+  "html", "htm", "xhtml", "shtml", "svg", "svgz", "xml", "xsl", "mht", "mhtml",
+]);
+const BLOCKED_MIMES = new Set([
+  "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
+  "application/javascript", "text/javascript", "application/x-msdownload",
+  "application/x-msdos-program", "application/x-sh", "application/java-archive",
+]);
+
+export const BLOCKED_FILE_MESSAGE =
+  "Web pages, scripts and programs can't be attached. Any other file up to 10 MB can.";
+
 /** The stored type for an upload, or null when it isn't allowed. */
 export function resolveAttachmentMime(name: string, type: string): string | null {
+  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  if (BLOCKED_EXTENSIONS.has(ext) || BLOCKED_MIMES.has(type.toLowerCase())) return null;
   if (ALLOWED_ATTACHMENT_MIMES.has(type)) return type;
   if (type === "" || type === "application/octet-stream") {
-    const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-    return SPREADSHEET_MIME_BY_EXTENSION[ext] ?? null;
+    return SPREADSHEET_MIME_BY_EXTENSION[ext] ?? "application/octet-stream";
   }
-  return null;
+  // Any other ordinary type (zip, mp4, heic, msg, ...) is fine as evidence.
+  return /^[a-z]+\/[a-z0-9.+-]+$/i.test(type) ? type : "application/octet-stream";
 }
 
 export type ExtractedFile = {
@@ -77,10 +99,7 @@ export async function extractAttachment(
   }
   const mime = resolveAttachmentMime(entry.name, entry.type);
   if (!mime) {
-    throw new Error(
-      `Unsupported file type "${entry.type || "unknown"}". ` +
-        `Allowed: PDF, Word, Excel, PowerPoint, image, text, CSV.`
-    );
+    throw new Error(`"${entry.name}": ${BLOCKED_FILE_MESSAGE}`);
   }
   const buffer = Buffer.from(await entry.arrayBuffer());
   return {
@@ -127,10 +146,7 @@ export async function extractAttachments(
     }
     const mime = resolveAttachmentMime(entry.name, entry.type);
     if (!mime) {
-      throw new Error(
-        `"${entry.name}" has unsupported type "${entry.type || "unknown"}". ` +
-          `Allowed: PDF, Word, Excel (.xlsx, .xls, .xlsb, .ods), PowerPoint, image, text, CSV.`
-      );
+      throw new Error(`"${entry.name}": ${BLOCKED_FILE_MESSAGE}`);
     }
     const buffer = Buffer.from(await entry.arrayBuffer());
     out.push({

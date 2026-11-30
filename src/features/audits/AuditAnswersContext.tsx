@@ -10,55 +10,47 @@ import {
   type ReactNode,
 } from "react";
 import { saveResponsesBulkAction } from "./actions";
-import { evaluateCounts, parseCount, type CountEvaluation } from "./scoring";
+import { evaluateCounts, parsePercentEntry, parseCount, type CountEvaluation } from "./scoring";
 
 export type CountField = "yes" | "no" | "na";
+/** How a question's answer is entered: case totals, or a percentage split. */
+export type EntryMode = "counts" | "percent";
 
-/** What the auditor has on screen for one question. The three count boxes
- *  hold the raw text so a half-typed or invalid value isn't lost. */
+/** What the auditor has on screen for one question. The three boxes hold
+ *  the raw text so a half-typed or invalid value isn't lost; `mode` says
+ *  whether they are case counts or percentages. */
 type AnswerState = {
+  mode: EntryMode;
   yes: string;
   no: string;
   na: string;
   notes: string;
 };
 
-/** A stored answer that predates case counts (percentages only). Shown
- *  read-only until the auditor enters totals over it. */
-export type LegacyAnswer = {
-  yesPercent: number;
-  noPercent: number;
-  naPercent: number;
-};
-
 type Parsed = {
   /** null = all three boxes blank. */
-  counts: { yes: number; no: number; na: number } | null;
+  values: { yes: number; no: number; na: number } | null;
   invalid: boolean;
+  /** Why it's invalid, for the row. */
+  problem: string | null;
 };
 
 type AuditAnswersContextValue = {
   auditId: number;
   canEdit: boolean;
   get: (itemId: number) => AnswerState;
-  /** Totals + pass/fail for what is on screen right now. */
-  evaluate: (itemId: number) => CountEvaluation & { invalid: boolean; entered: boolean };
-  legacy: (itemId: number) => LegacyAnswer | null;
+  /** Result for what is on screen right now. */
+  evaluate: (itemId: number) => CountEvaluation & { invalid: boolean; problem: string | null; entered: boolean };
   setCount: (itemId: number, field: CountField, value: string) => void;
+  setMode: (itemId: number, mode: EntryMode) => void;
   setNotes: (itemId: number, notes: string) => void;
-  /** Item ids whose answer differs from what's stored on the server. */
   dirtyIds: number[];
-  /** Dirty items with a count that isn't a whole number — not savable yet. */
   invalidIds: number[];
-  /** Questions with totals (counts, or an older percentage answer). */
   answeredCount: number;
   totalCount: number;
   saving: boolean;
   error: string | null;
   savedAt: number | null;
-  /** Persists every dirty answer. Returns true when nothing is left unsaved
-   *  — Submit uses that to decide whether it's safe to continue. Refuses
-   *  outright (no partial save) when any dirty row is invalid. */
   saveAll: () => Promise<boolean>;
 };
 
@@ -72,24 +64,35 @@ export function useAuditAnswers(): AuditAnswersContextValue {
   return ctx;
 }
 
-const EMPTY: AnswerState = { yes: "", no: "", na: "", notes: "" };
+const EMPTY: AnswerState = { mode: "counts", yes: "", no: "", na: "", notes: "" };
 
-/** Blank boxes count as zero once any of the three is filled, so an
- *  auditor can type Yes and No and leave N/A empty. */
+/** Blank boxes count as zero once any of the three is filled. */
 function parseState(a: AnswerState): Parsed {
+  if (a.mode === "percent") {
+    const r = parsePercentEntry(a.yes, a.no, a.na);
+    return { values: r.values, invalid: r.problem !== null, problem: r.problem };
+  }
   const y = parseCount(a.yes);
   const n = parseCount(a.no);
   const x = parseCount(a.na);
   if (y === undefined || n === undefined || x === undefined) {
-    return { counts: null, invalid: true };
+    return { values: null, invalid: true, problem: "Whole numbers only" };
   }
-  if (y === null && n === null && x === null) return { counts: null, invalid: false };
-  return { counts: { yes: y ?? 0, no: n ?? 0, na: x ?? 0 }, invalid: false };
+  if (y === null && n === null && x === null) return { values: null, invalid: false, problem: null };
+  return { values: { yes: y ?? 0, no: n ?? 0, na: x ?? 0 }, invalid: false, problem: null };
 }
 
-function sameCounts(a: Parsed["counts"], b: Parsed["counts"]): boolean {
-  if (a === null || b === null) return a === b;
-  return a.yes === b.yes && a.no === b.no && a.na === b.na;
+function same(a: AnswerState, b: AnswerState): boolean {
+  const pa = parseState(a).values;
+  const pb = parseState(b).values;
+  if (pa === null || pb === null) return pa === pb && a.notes.trim() === b.notes.trim();
+  return (
+    a.mode === b.mode &&
+    pa.yes === pb.yes &&
+    pa.no === pb.no &&
+    pa.na === pb.na &&
+    a.notes.trim() === b.notes.trim()
+  );
 }
 
 export type AnswerSeed = {
@@ -97,7 +100,7 @@ export type AnswerSeed = {
   yesCount: number | null;
   noCount: number | null;
   naCount: number | null;
-  /** Percentages of an answer recorded before case counts existed. */
+  /** Percentages when the answer was entered as a split. */
   yesPercent: number | null;
   noPercent: number | null;
   naPercent: number | null;
@@ -105,14 +108,16 @@ export type AnswerSeed = {
 };
 
 /**
- * Holds every question's totals for one audit in a single place, so the
- * page can offer ONE "Save all" button (and a Submit that flushes first)
- * instead of a Save per question.
+ * Holds every question's answer for one audit in a single place, so the
+ * page can offer ONE "Save all" button (and a Submit that flushes first).
  *
- * The same checklist item can appear under more than one control or test —
- * the audit stores a single response per (audit_id, item_id), so state is
- * keyed by item id and every on-screen copy of that question stays in sync
- * while the auditor types.
+ * Each question can be entered either as Yes / No / N/A case totals or as
+ * a Yes / No / N/A percentage split (summing to 100). The pass rule is the
+ * same for both: Yes ÷ (Yes + No), at or above 90%.
+ *
+ * The same checklist item can appear under more than one control — the
+ * audit stores one response per (audit_id, item_id), so state is keyed by
+ * item id and every on-screen copy stays in sync.
  */
 export function AuditAnswersProvider({
   auditId,
@@ -122,81 +127,77 @@ export function AuditAnswersProvider({
 }: {
   auditId: number;
   canEdit: boolean;
-  /** One entry per distinct checklist item in the audit's scope. */
   initial: AnswerSeed[];
   children: ReactNode;
 }) {
   const buildMap = (src: AnswerSeed[]) => {
     const m = new Map<number, AnswerState>();
     for (const r of src) {
-      const has = r.yesCount !== null;
-      m.set(r.itemId, {
-        yes: has ? String(r.yesCount) : "",
-        no: has ? String(r.noCount ?? 0) : "",
-        na: has ? String(r.naCount ?? 0) : "",
-        notes: r.notes ?? "",
-      });
+      if (r.yesCount !== null) {
+        m.set(r.itemId, {
+          mode: "counts",
+          yes: String(r.yesCount),
+          no: String(r.noCount ?? 0),
+          na: String(r.naCount ?? 0),
+          notes: r.notes ?? "",
+        });
+      } else if (r.yesPercent !== null) {
+        m.set(r.itemId, {
+          mode: "percent",
+          yes: String(r.yesPercent),
+          no: String(r.noPercent ?? 0),
+          na: String(r.naPercent ?? 0),
+          notes: r.notes ?? "",
+        });
+      } else {
+        m.set(r.itemId, { ...EMPTY, notes: r.notes ?? "" });
+      }
     }
     return m;
   };
 
-  // `saved` mirrors what the server currently holds; `answers` is what the
-  // auditor has on screen. Comparing the two is what makes the unsaved
-  // count honest rather than "anything ever touched".
   const [answers, setAnswers] = useState(() => buildMap(initial));
   const [saved, setSaved] = useState(() => buildMap(initial));
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [saving, startSaving] = useTransition();
 
-  // Older percentage-only answers, kept until totals are saved over them.
-  const [legacyMap, setLegacyMap] = useState(() => {
-    const m = new Map<number, LegacyAnswer>();
-    for (const r of initial) {
-      if (r.yesCount === null && r.yesPercent !== null) {
-        m.set(r.itemId, {
-          yesPercent: r.yesPercent,
-          noPercent: r.noPercent ?? 0,
-          naPercent: r.naPercent ?? 0,
-        });
-      }
-    }
-    return m;
-  });
-
   const get = useCallback((itemId: number) => answers.get(itemId) ?? EMPTY, [answers]);
-  const legacy = useCallback((itemId: number) => legacyMap.get(itemId) ?? null, [legacyMap]);
 
   const evaluate = useCallback(
     (itemId: number) => {
       const p = parseState(answers.get(itemId) ?? EMPTY);
-      const c = p.counts;
+      const v = p.values;
       return {
-        ...evaluateCounts(c?.yes, c?.no, c?.na),
+        ...evaluateCounts(v?.yes, v?.no, v?.na),
         invalid: p.invalid,
-        entered: c !== null,
+        problem: p.problem,
+        entered: v !== null,
       };
     },
     [answers]
   );
 
-  const setCount = useCallback((itemId: number, field: CountField, value: string) => {
+  const update = useCallback((itemId: number, patch: Partial<AnswerState>) => {
     setAnswers((prev) => {
       const next = new Map(prev);
-      next.set(itemId, { ...(prev.get(itemId) ?? EMPTY), [field]: value });
+      next.set(itemId, { ...(prev.get(itemId) ?? EMPTY), ...patch });
       return next;
     });
     setError(null);
   }, []);
 
-  const setNotes = useCallback((itemId: number, notes: string) => {
-    setAnswers((prev) => {
-      const next = new Map(prev);
-      next.set(itemId, { ...(prev.get(itemId) ?? EMPTY), notes });
-      return next;
-    });
-    setError(null);
-  }, []);
+  const setCount = useCallback(
+    (itemId: number, field: CountField, value: string) => update(itemId, { [field]: value }),
+    [update]
+  );
+  // Switching how a question is entered clears its three boxes: a count of
+  // 40 means something different from 40%.
+  const setMode = useCallback(
+    (itemId: number, mode: EntryMode) => update(itemId, { mode, yes: "", no: "", na: "" }),
+    [update]
+  );
+  const setNotes = useCallback((itemId: number, notes: string) => update(itemId, { notes }), [update]);
 
   const { dirtyIds, invalidIds } = useMemo(() => {
     const dirty: number[] = [];
@@ -204,11 +205,7 @@ export function AuditAnswersProvider({
     for (const [itemId, cur] of answers) {
       const was = saved.get(itemId) ?? EMPTY;
       const p = parseState(cur);
-      const changed =
-        p.invalid ||
-        !sameCounts(p.counts, parseState(was).counts) ||
-        cur.notes.trim() !== was.notes.trim();
-      if (!changed) continue;
+      if (!p.invalid && same(cur, was)) continue;
       dirty.push(itemId);
       if (p.invalid) invalid.push(itemId);
     }
@@ -217,36 +214,31 @@ export function AuditAnswersProvider({
 
   const answeredCount = useMemo(() => {
     let n = 0;
-    for (const [itemId, a] of answers) {
-      const p = parseState(a);
-      if (p.counts) {
-        if (p.counts.yes + p.counts.no + p.counts.na > 0) n += 1;
-      } else if (!p.invalid && legacyMap.has(itemId)) {
-        n += 1;
-      }
+    for (const a of answers.values()) {
+      const v = parseState(a).values;
+      if (v && v.yes + v.no + v.na > 0) n += 1;
     }
     return n;
-  }, [answers, legacyMap]);
+  }, [answers]);
 
   const saveAll = useCallback(async () => {
     if (!canEdit || dirtyIds.length === 0) return true;
     if (invalidIds.length > 0) {
       setError(
-        `${invalidIds.length} question${invalidIds.length === 1 ? " has" : "s have"} ` +
-          `a total that isn't a whole number — fix the highlighted box before saving.`
+        `${invalidIds.length} question${invalidIds.length === 1 ? " needs" : "s need"} fixing ` +
+          `before saving: counts must be whole numbers, and percentages must add up to 100.`
       );
       return false;
     }
-    // Blank totals save the note only; the server keeps an older
-    // percentage answer in place and clears previously saved counts.
     const payload = dirtyIds.map((itemId) => {
       const a = answers.get(itemId)!;
-      const c = parseState(a).counts;
+      const v = parseState(a).values;
       return {
         itemId,
-        yes: c ? c.yes : null,
-        no: c ? c.no : null,
-        na: c ? c.na : null,
+        mode: a.mode,
+        yes: v ? v.yes : null,
+        no: v ? v.no : null,
+        na: v ? v.na : null,
         notes: a.notes.trim(),
       };
     });
@@ -259,23 +251,17 @@ export function AuditAnswersProvider({
           resolve(false);
           return;
         }
-        // Fold the just-saved values into the server mirror so the unsaved
-        // count drops to zero without a refetch.
         setSaved((prev) => {
           const next = new Map(prev);
           for (const p of payload) {
             next.set(p.itemId, {
+              mode: p.mode,
               yes: p.yes === null ? "" : String(p.yes),
               no: p.no === null ? "" : String(p.no),
               na: p.na === null ? "" : String(p.na),
               notes: p.notes,
             });
           }
-          return next;
-        });
-        setLegacyMap((prev) => {
-          const next = new Map(prev);
-          for (const p of payload) if (p.yes !== null) next.delete(p.itemId);
           return next;
         });
         setError(null);
@@ -290,8 +276,8 @@ export function AuditAnswersProvider({
     canEdit,
     get,
     evaluate,
-    legacy,
     setCount,
+    setMode,
     setNotes,
     dirtyIds,
     invalidIds,

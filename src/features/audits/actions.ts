@@ -81,6 +81,8 @@ const CountField = z.number().int().min(0).max(MAX_CASE_COUNT).nullable();
 const AnswerCountsSchema = z
   .object({
     itemId: z.coerce.number().int().positive(),
+    /** "counts" = case totals; "percent" = a Yes / No / N-A split of 100. */
+    mode: z.enum(["counts", "percent"]).default("counts"),
     yes: CountField,
     no: CountField,
     na: CountField,
@@ -91,6 +93,13 @@ const AnswerCountsSchema = z
       (a.yes === null && a.no === null && a.na === null) ||
       (a.yes !== null && a.no !== null && a.na !== null),
     { message: "Enter Yes, No and N/A totals together." }
+  )
+  .refine(
+    (a) =>
+      a.mode === "counts" ||
+      a.yes === null ||
+      (a.yes! <= 100 && a.no! <= 100 && a.na! <= 100 && a.yes! + a.no! + a.na! === 100),
+    { message: "Yes / No / N/A percentages must add up to 100." }
   );
 
 const BulkResponsesSchema = z.object({
@@ -492,7 +501,9 @@ export async function saveResponsesBulkAction(input: {
   auditId: number;
   answers: {
     itemId: number;
-    /** Case totals; all three null clears them. */
+    /** "counts" (default) or "percent". */
+    mode?: "counts" | "percent";
+    /** Case totals or percentages; all three null clears the answer. */
     yes: number | null;
     no: number | null;
     na: number | null;
@@ -523,10 +534,24 @@ export async function saveResponsesBulkAction(input: {
   try {
     for (const a of parsed.data.answers) {
       if (a.yes === null || a.no === null || a.na === null) {
-        // No totals: save the note only (see saveResponseNoteOnly).
+        // Nothing entered: clear the answer, keep the note.
         await saveResponseNoteOnly({
           audit_id: parsed.data.auditId,
           item_id: a.itemId,
+          notes: a.notes || null,
+        });
+        continue;
+      }
+      if (a.mode === "percent") {
+        // Entered as a percentage split: stored as percentages only. Pass /
+        // fail uses the same rule, Yes / (Yes + No) at 90% or above.
+        await upsertResponse({
+          audit_id: parsed.data.auditId,
+          item_id: a.itemId,
+          response: responseForCounts(a.yes, a.no, a.na),
+          yes_percent: a.yes,
+          no_percent: a.no,
+          na_percent: a.na,
           notes: a.notes || null,
         });
         continue;

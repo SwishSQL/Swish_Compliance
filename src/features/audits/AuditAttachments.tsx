@@ -157,9 +157,8 @@ export default function AuditAttachments({
               : "Upload"}
           </button>
           <p className="text-[11px] text-gray-400 basis-full">
-            Attach the Excel workbook the totals came from (.xlsx, .xls, .xlsb,
-            .ods, .csv), plus any PDF, Word, PowerPoint, image or text evidence —
-            up to 10 MB each. Pick more than one at once.
+            Attach the review workbook and any other evidence: PDF, Excel, Word,
+            photos, scans, zip files and more, up to 10 MB each. Pick several at once.
           </p>
         </form>
       )}

@@ -228,7 +228,7 @@ export function FileInput() {
         multiple
         className="mt-1 block w-full text-xs text-gray-700 file:mr-3 file:px-3 file:py-1.5 file:rounded-md file:border-0 file:bg-brand-50 file:text-brand-700 file:font-medium"
       />
-      <span className="block text-[10px] text-gray-400 mt-0.5">PDF, Word, Excel, image, text — up to 10 MB each.</span>
+      <span className="block text-[10px] text-gray-400 mt-0.5">Any document, sheet, photo or scan — up to 10 MB each.</span>
     </label>
   );
 }
