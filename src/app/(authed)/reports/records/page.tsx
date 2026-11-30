@@ -38,7 +38,8 @@ export default async function ReportRecordsPage({
   const sp = await searchParams;
   if (!isKpiKey(sp.kpi)) notFound();
   const kpi = KPIS[sp.kpi];
-  const page = Math.max(1, Math.floor(Number(sp.page) || 1));
+  // Clamped so OFFSET always gets a small whole number (?page=1e309 etc.).
+  const page = Math.min(Math.max(1, Math.floor(Number(sp.page) || 1)), 100_000);
   const offset = (page - 1) * PAGE_SIZE;
 
   const total =
@@ -193,8 +194,8 @@ function listSql(kpi: KpiDefinition): string {
   switch (kpi.entity) {
     case "sop":
       return `SELECT s.id, s.code, s.title, s.status,
-                d.name AS context, u.display_name AS owner,
-                CONVERT(NVARCHAR(33), s.updated_at, 127) AS date, s.version AS extra
+                d.name AS [context], u.display_name AS [owner],
+                CONVERT(NVARCHAR(33), s.updated_at, 127) AS [date], s.version AS extra
               FROM sops s
               LEFT JOIN departments d ON d.id = s.department_id
               LEFT JOIN users u ON u.id = s.owner_id
@@ -202,9 +203,9 @@ function listSql(kpi: KpiDefinition): string {
               ORDER BY s.updated_at DESC, s.id DESC ${page}`;
     case "audit":
       return `SELECT a.id, CAST(NULL AS NVARCHAR(40)) AS code,
-                CONCAT('Audit #', a.id, COALESCE(' — ' + b.name, '')) AS title, a.status,
-                d.name AS context, COALESCE(u2.display_name, u.display_name) AS owner,
-                CONVERT(NVARCHAR(33), a.submitted_at, 127) AS date,
+                CONCAT('Audit #', a.id, COALESCE(N' — ' + b.name, N'')) AS title, a.status,
+                d.name AS [context], COALESCE(u2.display_name, u.display_name) AS [owner],
+                CONVERT(NVARCHAR(33), a.submitted_at, 127) AS [date],
                 CASE WHEN a.score IS NULL THEN NULL
                      ELSE CAST(CAST(a.score AS DECIMAL(5,1)) AS NVARCHAR(10)) + '%' END AS extra
               FROM audits a
@@ -216,8 +217,8 @@ function listSql(kpi: KpiDefinition): string {
               ORDER BY a.submitted_at DESC, a.id DESC ${page}`;
     case "capa":
       return `SELECT ca.id, ca.code, ca.title, ca.status,
-                d.name AS context, u.display_name AS owner,
-                CONVERT(NVARCHAR(10), ca.due_date, 23) AS date, ca.severity AS extra
+                d.name AS [context], u.display_name AS [owner],
+                CONVERT(NVARCHAR(10), ca.due_date, 23) AS [date], ca.severity AS extra
               FROM corrective_actions ca
               LEFT JOIN departments d ON d.id = ca.department_id
               LEFT JOIN users u ON u.id = ca.assigned_to
@@ -225,8 +226,8 @@ function listSql(kpi: KpiDefinition): string {
               ORDER BY CASE WHEN ca.due_date IS NULL THEN 1 ELSE 0 END, ca.due_date, ca.id ${page}`;
     case "test":
       return `SELECT ch.id, ch.code, ch.name AS title, ch.last_status AS status,
-                c.name AS context, u.display_name AS owner,
-                CONVERT(NVARCHAR(10), ch.next_due_date, 23) AS date, ch.frequency AS extra
+                c.name AS [context], u.display_name AS [owner],
+                CONVERT(NVARCHAR(10), ch.next_due_date, 23) AS [date], ch.frequency AS extra
               FROM checks ch
               LEFT JOIN controls c ON c.id = ch.control_id
               LEFT JOIN users u ON u.id = ch.owner_user_id
@@ -234,8 +235,8 @@ function listSql(kpi: KpiDefinition): string {
               ORDER BY ch.code, ch.id ${page}`;
     case "control":
       return `SELECT c.id, c.code, c.name AS title, c.health_status AS status,
-                f.name AS context, u.display_name AS owner,
-                CONVERT(NVARCHAR(33), c.health_updated_at, 127) AS date, c.control_type AS extra
+                f.name AS [context], u.display_name AS [owner],
+                CONVERT(NVARCHAR(33), c.health_updated_at, 127) AS [date], c.control_type AS extra
               FROM controls c
               LEFT JOIN frameworks f ON f.id = c.framework_id
               LEFT JOIN users u ON u.id = c.owner_user_id

@@ -33,7 +33,10 @@ BEGIN
   ALTER TABLE dbo.audit_responses ADD CONSTRAINT audit_responses_count_chk CHECK (
     (yes_count IS NULL AND no_count IS NULL AND na_count IS NULL)
     OR (
-      yes_count BETWEEN 0 AND 1000000
+      -- IS NOT NULL is explicit: a CHECK only rejects FALSE, so without it
+      -- a row with one count set and the others NULL would pass as UNKNOWN.
+      yes_count IS NOT NULL AND no_count IS NOT NULL AND na_count IS NOT NULL
+      AND yes_count BETWEEN 0 AND 1000000
       AND no_count BETWEEN 0 AND 1000000
       AND na_count BETWEEN 0 AND 1000000
     )
