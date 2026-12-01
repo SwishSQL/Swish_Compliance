@@ -76,24 +76,6 @@ type WindowAudit = {
 };
 type StatusBreakdown = { label: string; n: number };
 type ControlRisk = { id: number; name: string; code: string | null; open_capas: number; health_status: string };
-type ActivityRow = {
-  action: string;
-  entity: string | null;
-  entity_id: number | null;
-  user_name: string;
-  created_at: string;
-};
-type FrameworkRow = {
-  id: number;
-  name: string;
-  category: string | null;
-  is_active: boolean;
-  total_controls: number;
-  healthy_controls: number;
-  at_risk_controls: number;
-  failing_controls: number;
-  unknown_controls: number;
-};
 type ChecklistUsage = {
   id: number;
   name: string;
@@ -263,32 +245,6 @@ export default async function ReportsPage({
   /* ── Control answer rates (Yes = success, No = failure, N/A left out) ── */
   const controlRates = await listControlRates();
   const overallRates = combineRates(controlRates.values());
-
-  /* ── Recent activity (audit_logs) ─────────────────────────────── */
-  const activity = await queryAll<ActivityRow>(
-    `SELECT TOP (12) al.action, al.entity, al.entity_id,
-            COALESCE(u.display_name, al.user_email, 'System') AS user_name,
-            al.created_at
-     FROM audit_logs al
-     LEFT JOIN users u ON u.id = al.user_id
-     ORDER BY al.created_at DESC`
-  );
-
-  /* ── Framework coverage ───────────────────────────────────────── */
-  const frameworks = await queryAll<FrameworkRow>(
-    `SELECT TOP (12) f.id, f.name, f.category, f.is_active,
-       COUNT(c.id)                                                               AS total_controls,
-       COALESCE(SUM(CASE WHEN c.health_status = 'healthy' THEN 1 ELSE 0 END), 0) AS healthy_controls,
-       COALESCE(SUM(CASE WHEN c.health_status = 'at_risk' THEN 1 ELSE 0 END), 0) AS at_risk_controls,
-       COALESCE(SUM(CASE WHEN c.health_status = 'failing' THEN 1 ELSE 0 END), 0) AS failing_controls,
-       COALESCE(SUM(CASE WHEN c.id IS NOT NULL
-                          AND c.health_status NOT IN ('healthy','at_risk','failing')
-                         THEN 1 ELSE 0 END), 0)                                  AS unknown_controls
-     FROM frameworks f
-     LEFT JOIN controls c ON c.framework_id = f.id AND c.is_active = 1
-     GROUP BY f.id, f.name, f.category, f.is_active
-     ORDER BY f.is_active DESC, total_controls DESC, f.name`
-  );
 
   /* ── Checklist usage — completed audits that actually used it ──── */
   // An audit "uses" a checklist when one of its tests asks a question
@@ -630,9 +586,9 @@ export default async function ReportsPage({
       </Section>
 
       {/* ──────────────────────────────────────────────────────────── */}
-      {/*  6. Controls needing attention · Recent activity             */}
+      {/*  6. Controls needing attention                               */}
       {/* ──────────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-4 mb-6">
+      <div className="mb-6">
         <ChartCard title="Controls needing attention" eyebrow="Failing and at-risk controls">
           {topFailingControls.length === 0 ? (
             <EmptyState icon="🛡️" text="All controls are healthy or not yet measured." />
@@ -676,109 +632,7 @@ export default async function ReportsPage({
           )}
         </ChartCard>
 
-        <ChartCard title="Recent activity" eyebrow="Last events">
-          {activity.length === 0 ? (
-            <EmptyState icon="📡" text="Nothing logged yet." />
-          ) : (
-            <ul className="space-y-2.5">
-              {activity.map((row, i) => {
-                const { icon, label, tone } = describeActivity(row.action, row.entity);
-                return (
-                  <li key={i} className="flex items-start gap-3 text-sm">
-                    <span
-                      className={`shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-xs ${tone}`}
-                    >
-                      {icon}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-gray-800 truncate">
-                        <span className="font-medium">{row.user_name}</span>{" "}
-                        <span className="text-gray-500">{label}</span>
-                      </div>
-                      <div className="text-[11px] text-gray-400">
-                        {timeAgo(row.created_at)}
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </ChartCard>
       </div>
-
-      {/* ──────────────────────────────────────────────────────────── */}
-      {/*  7. FRAMEWORK COVERAGE — mapped controls and their status    */}
-      {/* ──────────────────────────────────────────────────────────── */}
-      <Section
-        title="Framework coverage"
-        eyebrow="Active controls mapped to each framework, by health"
-        right={
-          <Link href="/frameworks" className="text-xs text-brand-700 hover:underline">
-            All frameworks →
-          </Link>
-        }
-      >
-        {frameworks.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8 text-center text-gray-400">
-            No frameworks defined yet.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            {frameworks.map((fw) => (
-              <Link
-                key={fw.id}
-                href={`/frameworks/${fw.id}`}
-                className="group block bg-white rounded-2xl border border-gray-200 shadow-sm p-4 hover:shadow-md hover:border-brand-200 transition-all"
-              >
-                <div className="flex items-start justify-between mb-2">
-                  <div className="text-[10px] uppercase tracking-widest text-gray-400 font-medium">
-                    {fw.category ?? "—"}
-                  </div>
-                  {fw.is_active ? (
-                    <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Active
-                    </span>
-                  ) : (
-                    <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-gray-50 text-gray-500 border border-gray-200">
-                      Draft
-                    </span>
-                  )}
-                </div>
-                <div className="text-sm font-semibold text-gray-900 mb-2 truncate group-hover:text-brand-700 transition-colors">
-                  {fw.name}
-                </div>
-                <div className="flex items-baseline gap-2 mb-2">
-                  <span className="text-2xl font-bold text-gray-900 tabular-nums">{fw.total_controls}</span>
-                  <span className="text-xs text-gray-500">
-                    mapped control{fw.total_controls === 1 ? "" : "s"}
-                  </span>
-                </div>
-                {fw.total_controls === 0 ? (
-                  <div className="text-[11px] text-gray-400">No controls mapped yet.</div>
-                ) : (
-                  <>
-                    <StatusStack
-                      parts={[
-                        { n: fw.healthy_controls, cls: "bg-emerald-500" },
-                        { n: fw.at_risk_controls, cls: "bg-amber-500" },
-                        { n: fw.failing_controls, cls: "bg-red-500" },
-                        { n: fw.unknown_controls, cls: "bg-gray-300" },
-                      ]}
-                    />
-                    <div className="text-[11px] text-gray-600 mt-1.5 flex flex-wrap gap-x-2.5 gap-y-0.5">
-                      <span><b className="text-emerald-700">{fw.healthy_controls}</b> healthy</span>
-                      <span><b className="text-amber-700">{fw.at_risk_controls}</b> at risk</span>
-                      <span><b className="text-red-700">{fw.failing_controls}</b> failing</span>
-                      <span><b className="text-gray-700">{fw.unknown_controls}</b> not measured</span>
-                    </div>
-                  </>
-                )}
-              </Link>
-            ))}
-          </div>
-        )}
-      </Section>
 
       {/* ──────────────────────────────────────────────────────────── */}
       {/*  8. CAPAs by status · System inventory                       */}
@@ -854,21 +708,6 @@ const BAND_FILL: Record<HealthBand, string> = {
 
 function fmt1(n: number): string {
   return (Math.round(n * 10) / 10).toFixed(1);
-}
-
-/** Stacked bar of control health counts for one framework. */
-function StatusStack({ parts }: { parts: { n: number; cls: string }[] }) {
-  const total = parts.reduce((a, p) => a + p.n, 0);
-  if (total === 0) return null;
-  return (
-    <div className="flex h-2 rounded-full bg-gray-100 overflow-hidden">
-      {parts.map((p, i) =>
-        p.n > 0 ? (
-          <div key={i} className={p.cls} style={{ width: `${(p.n / total) * 100}%` }} />
-        ) : null
-      )}
-    </div>
-  );
 }
 
 /**
@@ -1093,50 +932,6 @@ function initcap(s: string): string {
   return s
     .toLowerCase()
     .replace(/(^|[^a-z0-9])([a-z])/g, (_m, sep: string, c: string) => sep + c.toUpperCase());
-}
-
-function timeAgo(iso: string): string {
-  const then = new Date(iso).getTime();
-  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
-  if (seconds < 60) return "just now";
-  const m = Math.round(seconds / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.round(h / 24);
-  if (d < 30) return `${d}d ago`;
-  return new Date(iso).toLocaleDateString();
-}
-
-function describeActivity(action: string, entity: string | null): {
-  icon: string;
-  label: string;
-  tone: string;
-} {
-  // Status-flavored actions take priority
-  if (action.startsWith("check_result:")) {
-    const status = action.split(":")[1];
-    if (status === "failing") return { icon: "🔴", label: "logged a failing test", tone: "bg-red-50 text-red-700" };
-    if (status === "passing") return { icon: "🟢", label: "logged a passing test", tone: "bg-emerald-50 text-emerald-700" };
-    return { icon: "🧪", label: `logged test (${status})`, tone: "bg-amber-50 text-amber-700" };
-  }
-  if (action === "audit:submitted") return { icon: "📤", label: "submitted an audit", tone: "bg-indigo-50 text-indigo-700" };
-  if (action === "audit:closed") return { icon: "🔒", label: "closed an audit", tone: "bg-emerald-50 text-emerald-700" };
-  if (action === "audit:reopened") return { icon: "🔓", label: "reopened an audit", tone: "bg-amber-50 text-amber-700" };
-  if (action === "sop:approved") return { icon: "✅", label: "approved an SOP", tone: "bg-emerald-50 text-emerald-700" };
-  if (action === "sop:rejected") return { icon: "✋", label: "rejected an SOP", tone: "bg-red-50 text-red-700" };
-  if (action === "create") {
-    const verb = `created ${entityLabel(entity)}`;
-    return { icon: "✨", label: verb, tone: "bg-brand-50 text-brand-700" };
-  }
-  if (action === "update") return { icon: "✏️", label: `updated ${entityLabel(entity)}`, tone: "bg-gray-100 text-gray-700" };
-  if (action === "delete") return { icon: "🗑️", label: `deleted ${entityLabel(entity)}`, tone: "bg-red-50 text-red-700" };
-  return { icon: "•", label: action.replace(/[:_]/g, " "), tone: "bg-gray-100 text-gray-600" };
-}
-
-function entityLabel(entity: string | null): string {
-  if (!entity) return "an item";
-  return entity.replace(/_/g, " ");
 }
 
 /* ────────────────────────────────────────────────────────────────── */
