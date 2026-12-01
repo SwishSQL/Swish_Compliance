@@ -15,17 +15,12 @@ const records = {
 } as const;
 type Kind = keyof typeof records;
 
-export type EditableLibraryRecord = "domain" | "framework" | "check";
-
-export async function updateLibraryRecordAction(kind: EditableLibraryRecord, data: FormData) {
+export async function updateLibraryRecordAction(kind: "domain" | "framework", data: FormData) {
   const user = await requireUser();
   if (!canEditSops(user)) throw new Error("Not authorized.");
-  if (kind !== "domain" && kind !== "framework" && kind !== "check") throw new Error("Invalid library record.");
+  if (kind !== "domain" && kind !== "framework") throw new Error("Invalid library record.");
   const id = z.coerce.number().int().positive().parse(data.get("id"));
-  if (kind === "check" && !(await sopLinkScope(user, "test", id)).targetAllowed) {
-    throw new Error("Not authorized for this test.");
-  }
-  const name = z.string().trim().min(1).max(kind === "check" ? 255 : 200).parse(data.get("name"));
+  const name = z.string().trim().min(1).max(200).parse(data.get("name"));
   const description = z.string().trim().max(10000).parse(data.get("description")) || null;
   const { table, path } = records[kind];
   await withTransaction(async (client) => {

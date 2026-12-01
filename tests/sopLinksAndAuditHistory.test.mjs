@@ -55,17 +55,3 @@ test("test detail exposes the shared delete dialog and archive under the existin
   const page = read("src/app/(authed)/tests/[id]/page.tsx");
   assert.match(page, /canDeleteOrArchive\(user\)[\s\S]*<ArchiveLibraryRecord kind="check"[\s\S]*<DeleteEntityButton entityType="check"/);
 });
-
-test("test metadata can be edited without updating audit scope or results", () => {
-  const page = read("src/app/(authed)/tests/[id]/page.tsx");
-  assert.match(page, /const canEdit = canEditSops\(user\)/);
-  assert.match(page, /canEdit && <EditLibraryRecord kind="check" record=\{check\}/);
-
-  const action = read("src/features/library/recordActions.ts")
-    .split("export async function updateLibraryRecordAction")[1]
-    .split("export async function setLibraryArchiveAction")[0];
-  assert.match(action, /canEditSops\(user\)/);
-  assert.match(action, /sopLinkScope\(user, "test", id\)/);
-  assert.match(action, /UPDATE \$\{table\} SET name = \$2, description = \$3 WHERE id = \$1/);
-  assert.doesNotMatch(action, /audit_responses|audit_question_scope|audit_tests|check_results/);
-});
