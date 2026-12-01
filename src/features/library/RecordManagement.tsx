@@ -1,7 +1,7 @@
 import { setLibraryArchiveAction, updateLibraryRecordAction } from "./recordActions";
 
 export function ArchiveLibraryRecord({ kind, id, active }: {
-  kind: "domain" | "framework" | "control" | "checklist_template";
+  kind: "domain" | "framework" | "control" | "check" | "checklist_template";
   id: number;
   active: boolean;
 }) {
