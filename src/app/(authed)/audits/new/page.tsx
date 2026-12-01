@@ -11,17 +11,18 @@ import { loadScopeGraph } from "@/features/audits/scope";
  *
  * The auditor scopes the audit by picking a Policy and a scope type; the
  * controls, tests, checklists and questions underneath load automatically.
- * Nothing below the framework is ever chosen by hand.
+ * The auditor can narrow the selected scope to specific checklists.
  */
 export default async function NewAuditPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; framework?: string }>;
+  searchParams: Promise<{ error?: string; framework?: string; template?: string }>;
 }) {
   // Only Compliance / IBE create and assign audits (docs/RBAC.md §6).
   const user = await requirePermission("audit.create");
   const sp = await searchParams;
   const frameworkParam = sp.framework && /^\d+$/.test(sp.framework) ? sp.framework : null;
+  const initialTemplateId = sp.template && /^\d+$/.test(sp.template) ? Number(sp.template) : undefined;
   const controlsHref = frameworkParam ? `/controls?framework=${frameworkParam}` : "/controls";
   // Access scoping (user spec): whoever creates audits only sees the
   // brands / departments / domains (and their frameworks/controls/tests)
@@ -107,6 +108,10 @@ export default async function NewAuditPage({
   // SOP → domain → framework → control → test entirely off this graph, so
   // trimming it here is what keeps out-of-scope branches out of the
   // dropdowns AND out of the preview counts.
+  const visibleTests = scopedIds
+    ? fullGraph.tests.filter((test) => test.control_id != null && scopedIds.controlIds.includes(test.control_id))
+    : fullGraph.tests;
+  const visibleChecklistIds = new Set(visibleTests.flatMap((test) => test.questions.map((q) => q.template_id)));
   const graph = scopedIds
     ? {
         domains: fullGraph.domains.filter((d) =>
@@ -120,11 +125,9 @@ export default async function NewAuditPage({
             c.framework_id != null &&
             scopedIds.frameworkIds.includes(c.framework_id)
         ),
-        tests: fullGraph.tests.filter(
-          (t) =>
-            t.control_id != null && scopedIds.controlIds.includes(t.control_id)
-        ),
+        tests: visibleTests,
         sopDepartments: fullGraph.sopDepartments,
+        checklists: fullGraph.checklists.filter((checklist) => visibleChecklistIds.has(checklist.id)),
       }
     : fullGraph;
 
@@ -163,6 +166,13 @@ export default async function NewAuditPage({
               </a>
             </div>
           )}
+          {(sp.error === "no_questions" || sp.error === "invalid_checklists") && (
+            <p role="alert" className="mb-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+              {sp.error === "invalid_checklists"
+                ? "One or more selected checklists are no longer in this scope. Review your checklist selection."
+                : "The audit was not assigned because no active checklist questions were found. Check the test and checklist links for this scope."}
+            </p>
+          )}
           <NewAuditForm
             action={createAuditAction}
             departments={departments}
@@ -171,6 +181,7 @@ export default async function NewAuditPage({
             brands={brands}
             policies={policies}
             graph={graph}
+            initialTemplateId={initialTemplateId}
             today={new Date().toISOString().split("T")[0]}
           />
         </div>
@@ -248,7 +259,7 @@ export default async function NewAuditPage({
             </h2>
             <ul className="space-y-1.5 text-[11px] text-gray-600">
               {[
-                "Controls, Tests and Checklists are never picked by hand when creating an audit.",
+                "Controls and Tests come from the scope. You can narrow the questions to selected Checklists.",
                 "Everything is loaded automatically from the scope you select.",
                 "Each audit is tied to exactly one department.",
                 "If a SOP spans several departments, create a separate audit per department.",

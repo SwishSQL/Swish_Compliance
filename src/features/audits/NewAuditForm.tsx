@@ -33,6 +33,7 @@ export default function NewAuditForm({
   brands,
   policies,
   graph,
+  initialTemplateId,
   today,
 }: {
   action: (formData: FormData) => void | Promise<void>;
@@ -42,6 +43,7 @@ export default function NewAuditForm({
   brands: Option[];
   policies: Policy[];
   graph: ScopeGraph;
+  initialTemplateId?: number;
   /** Rendered on the server so SSR and hydration agree on "today". */
   today: string;
 }) {
@@ -193,6 +195,7 @@ export default function NewAuditForm({
             policies={policies}
             graph={graph}
             departmentId={departmentId}
+            initialTemplateId={initialTemplateId}
           />
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
