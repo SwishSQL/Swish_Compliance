@@ -1,5 +1,5 @@
 import DeleteEntityButton from "@/features/admin/delete/DeleteEntityButton";
-import { ArchiveLibraryRecord } from "@/features/library/RecordManagement";
+import { ArchiveLibraryRecord, EditLibraryRecord } from "@/features/library/RecordManagement";
 import LinkedSops from "@/features/sops/LinkedSops";
 import Link from "next/link";
 import TestChecklists from "@/features/library/TestChecklists";
@@ -64,7 +64,8 @@ export default async function CheckDetailPage({
   );
 
   // "Link checklist" candidates: active checklists not already linked.
-  const canLink = check.is_active && canEditSops(user);
+  const canEdit = canEditSops(user);
+  const canLink = check.is_active && canEdit;
   const linkedTemplateIds = new Set(linkedItems.map((i) => i.template_id));
   const linkableChecklists = canLink
     ? checklists.filter((cl) => !linkedTemplateIds.has(cl.id))
@@ -162,6 +163,8 @@ export default async function CheckDetailPage({
           <Field label="Next due">{check.next_due_date ? new Date(check.next_due_date).toLocaleDateString() : "—"}</Field>
         </dl>
       </div>
+
+      {canEdit && <EditLibraryRecord kind="check" record={check} />}
 
       <TestChecklists checklists={checklistSections} />
 
