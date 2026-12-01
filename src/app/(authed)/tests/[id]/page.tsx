@@ -1,3 +1,4 @@
+import LinkedSops from "@/features/sops/LinkedSops";
 import Link from "next/link";
 import TestChecklists from "@/features/library/TestChecklists";
 import { listTestChecklists } from "@/features/library/testChecklistData";
@@ -153,6 +154,7 @@ export default async function CheckDetailPage({
 
       <TestChecklists checklists={checklistSections} />
 
+      <LinkedSops kind="test" id={check.id} active={check.is_active} user={user} />
       <LinkedRecordsPanel kind="test" id={id} user={user} />
 
       {/* GRC details — procedure, evidence needed, method, performer/reviewer,

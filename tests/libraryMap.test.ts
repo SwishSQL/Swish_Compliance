@@ -80,7 +80,7 @@ test("context links and ids from the query string", () => {
 test("links come only from stored relationships, never from matching names", () => {
   const src = fs.readFileSync(new URL("../src/features/library/mapping.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /LIKE|SOUNDEX|DIFFERENCE\(/i);
-  for (const link of ["f.sop_id", "d.sop_id", "s.home_domain_id = f.domain_id", "cl.entity_type = 'sop'"]) {
+  for (const link of ["FROM sop_frameworks l", "JOIN sop_domains d", "s.home_domain_id = f.domain_id", "cl.entity_type = 'sop'"]) {
     assert.ok(src.includes(link), link);
   }
   // SOPs are filtered by the SOP page's own rule, frameworks by domain scope.

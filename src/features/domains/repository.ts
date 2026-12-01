@@ -35,9 +35,11 @@ export async function createDomain(input: {
   department_id: number | null;
 }): Promise<number> {
   const row = await queryOne<{ id: number }>(
-    `INSERT INTO domains (code, name, description, sort_order, sop_id, department_id, is_active)
-     OUTPUT INSERTED.id
-     VALUES ($1, $2, $3, COALESCE(CAST($4 AS INT), 0), $5, $6, 1)`,
+    `DECLARE @created TABLE (id INT);
+     INSERT INTO domains (code, name, description, sort_order, sop_id, department_id, is_active)
+     OUTPUT INSERTED.id INTO @created
+     VALUES ($1, $2, $3, COALESCE(CAST($4 AS INT), 0), $5, $6, 1);
+     SELECT id FROM @created`,
     [
       input.code,
       input.name,
@@ -98,17 +100,14 @@ export async function listFrameworksByDomain(): Promise<
 }
 
 /**
- * SOPs per domain via home_domain_id (migration 045: each SOP has exactly
- * ONE home domain, derived from its owning department) — same rule the
- * per-domain detail page already applies, just for every domain at once.
+ * SOPs grouped by direct or home domain.
  */
 export async function listSopsByDomain(): Promise<Map<number, DomainSopRow[]>> {
   const rows = await queryAll<DomainSopRow>(
-    `SELECT s.home_domain_id AS domain_id, s.id, s.code, s.title,
+    `SELECT m.domain_id, s.id, s.code, s.title,
             d.id AS department_id, d.name AS department_name
-     FROM sops s
+     FROM sop_domain_membership m JOIN sops s ON s.id = m.sop_id
      LEFT JOIN departments d ON d.id = s.department_id
-     WHERE s.home_domain_id IS NOT NULL
      ORDER BY CASE WHEN s.code IS NULL THEN 1 ELSE 0 END, s.code, s.title`
   );
   const map = new Map<number, DomainSopRow[]>();

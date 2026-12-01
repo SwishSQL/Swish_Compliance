@@ -50,14 +50,14 @@ export async function listTestChecklists(
   }>(
     `WITH linked AS (
        SELECT ci.template_id, ci.id AS item_id, N'questions' AS link
-       FROM check_checklist_items cci JOIN checklist_items ci ON ci.id = cci.checklist_item_id
+       FROM check_checklist_items cci JOIN checklist_items ci ON ci.id = cci.checklist_item_id AND ci.is_active = 1
        WHERE cci.check_id = $1
        UNION ALL
        SELECT ci.template_id, ci.id, N'whole'
-       FROM checks ch JOIN checklist_items ci ON ci.template_id = ch.checklist_template_id
+       FROM checks ch JOIN checklist_items ci ON ci.template_id = ch.checklist_template_id AND ci.is_active = 1
        WHERE ch.id = $1
          AND NOT EXISTS (SELECT 1 FROM check_checklist_items x
-                         JOIN checklist_items xi ON xi.id = x.checklist_item_id
+                         JOIN checklist_items xi ON xi.id = x.checklist_item_id AND xi.is_active = 1
                          WHERE x.check_id = $1 AND xi.template_id = ch.checklist_template_id)
      )
      SELECT t.id AS template_id, t.code AS template_code, t.name AS template_name, l.link,
@@ -65,7 +65,7 @@ export async function listTestChecklists(
             ci.is_critical, ci.sort_order
      FROM linked l
      JOIN checklist_items ci ON ci.id = l.item_id
-     JOIN checklist_templates t ON t.id = l.template_id
+     JOIN checklist_templates t ON t.id = l.template_id AND t.is_active = 1
      ORDER BY t.name, t.id, CASE WHEN ci.section IS NULL THEN 1 ELSE 0 END, ci.section, ci.sort_order, ci.id`,
     [checkId]
   );

@@ -642,7 +642,7 @@ export async function listRiskControls(riskId: number): Promise<RiskControlRow[]
               FROM (SELECT DISTINCT sx.id, sx.title FROM sops sx
                     WHERE sx.id IN (SELECT cl.entity_id FROM control_links cl
                                     WHERE cl.control_id = c.id AND cl.entity_type = 'sop')
-                       OR sx.id = f.sop_id OR sx.id = dm.sop_id) s
+                       OR EXISTS (SELECT 1 FROM sop_framework_membership sm WHERE sm.framework_id = f.id AND sm.sop_id = sx.id)) s
             ) + ']', '[]') AS sops__json,
             la.audit_id AS last_audit_id,
             CONVERT(NVARCHAR(10), la.audit_date, 23) AS last_audit_date,
@@ -656,12 +656,12 @@ export async function listRiskControls(riskId: number): Promise<RiskControlRow[]
        SELECT TOP 1 a.id AS audit_id, a.audit_date,
               (SELECT COUNT(DISTINCT r.item_id) FROM audit_responses r
                JOIN audit_tests at2 ON at2.audit_id = a.id
-               JOIN check_checklist_items cci ON cci.check_id = at2.check_id AND cci.checklist_item_id = r.item_id
+               JOIN audit_question_scope cci ON cci.audit_id = at2.audit_id AND cci.check_id = at2.check_id AND cci.checklist_item_id = r.item_id
                JOIN checks ch2 ON ch2.id = at2.check_id AND ch2.control_id = c.id
                WHERE r.audit_id = a.id AND (COALESCE(r.yes_count, r.yes_percent) IS NOT NULL)) AS questions,
               (SELECT COUNT(DISTINCT r.item_id) FROM audit_responses r
                JOIN audit_tests at2 ON at2.audit_id = a.id
-               JOIN check_checklist_items cci ON cci.check_id = at2.check_id AND cci.checklist_item_id = r.item_id
+               JOIN audit_question_scope cci ON cci.audit_id = at2.audit_id AND cci.check_id = at2.check_id AND cci.checklist_item_id = r.item_id
                JOIN checks ch2 ON ch2.id = at2.check_id AND ch2.control_id = c.id
                WHERE r.audit_id = a.id
                  AND (COALESCE(r.yes_count, r.yes_percent) + COALESCE(r.no_count, r.no_percent)) > 0
@@ -691,7 +691,7 @@ export async function listRiskSops(riskId: number): Promise<RiskSopRow[]> {
        LEFT JOIN domains dm ON dm.id = f.domain_id
        JOIN sops s ON s.id IN (SELECT cl.entity_id FROM control_links cl
                                WHERE cl.control_id = c.id AND cl.entity_type = 'sop')
-                   OR s.id = f.sop_id OR s.id = dm.sop_id
+                   OR EXISTS (SELECT 1 FROM sop_framework_membership sm WHERE sm.framework_id = f.id AND sm.sop_id = s.id)
        WHERE rc.risk_id = $1
      ),
      ids AS (
@@ -766,7 +766,7 @@ export async function listRisksForSop(sopId: number, viewer: RiskActor): Promise
               JOIN controls c ON c.id = rc.control_id
               LEFT JOIN frameworks f ON f.id = c.framework_id
               LEFT JOIN domains dm ON dm.id = f.domain_id
-              WHERE f.sop_id = $1 OR dm.sop_id = $1
+              WHERE EXISTS (SELECT 1 FROM sop_framework_membership sm WHERE sm.framework_id = f.id AND sm.sop_id = $1)
                  OR EXISTS (SELECT 1 FROM control_links cl
                             WHERE cl.control_id = c.id AND cl.entity_type = 'sop' AND cl.entity_id = $1)))
        AND ${vis}
@@ -999,7 +999,7 @@ export async function listLinkableCapas(riskId: number, viewer: RiskActor): Prom
                 SELECT 1 FROM risk_controls rc
                 JOIN checks ch ON ch.control_id = rc.control_id
                 JOIN audit_tests at ON at.check_id = ch.id AND at.audit_id = ca.source_audit_id
-                JOIN check_checklist_items cci ON cci.check_id = ch.id AND cci.checklist_item_id = ca.source_item_id
+                JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = ch.id AND cci.checklist_item_id = ca.source_item_id
                 WHERE rc.risk_id = $1) THEN 0 ELSE 1 END,
               CASE WHEN ${openCapaSql("ca")} THEN 0 ELSE 1 END, ca.id DESC`,
     params
@@ -1034,7 +1034,7 @@ export async function listRiskFindings(riskId: number): Promise<
      JOIN checks ch ON ch.control_id = c.id
      JOIN audit_tests at ON at.check_id = ch.id
      JOIN audits a ON a.id = at.audit_id AND a.status IN ('submitted','closed')
-     JOIN check_checklist_items cci ON cci.check_id = ch.id
+     JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = ch.id
      JOIN audit_responses r ON r.audit_id = a.id AND r.item_id = cci.checklist_item_id
      JOIN checklist_items i ON i.id = r.item_id
      LEFT JOIN corrective_actions ca ON ca.source_audit_id = a.id AND ca.source_item_id = i.id
@@ -1377,7 +1377,7 @@ export async function riskIdsForFailedAudit(auditId: number): Promise<number[]> 
     `SELECT DISTINCT rc.risk_id AS id
      FROM audit_responses r
      JOIN audit_tests at ON at.audit_id = r.audit_id
-     JOIN check_checklist_items cci ON cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
+     JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
      JOIN checks ch ON ch.id = at.check_id
      JOIN risk_controls rc ON rc.control_id = ch.control_id
      JOIN risks rk ON rk.id = rc.risk_id AND rk.status <> 'closed'

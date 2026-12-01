@@ -182,15 +182,8 @@ export default async function MyWorkPage() {
                  FROM audit_responses r
                  WHERE r.audit_id = a.id
                    AND r.response IN ('pass','fail','na'))        AS answered_count,
-              (SELECT COUNT(*) FROM (
-                 SELECT ci.id FROM checklist_items ci
-                 WHERE ci.template_id = a.template_id
-                 UNION
-                 SELECT cci.checklist_item_id
-                 FROM audit_tests at
-                 JOIN check_checklist_items cci ON cci.check_id = at.check_id
-                 WHERE at.audit_id = a.id
-               ) AS items)                                         AS total_count,
+              (SELECT COUNT(DISTINCT q.checklist_item_id) FROM audit_question_scope q
+                WHERE q.audit_id = a.id) AS total_count,
               CAST(CASE WHEN a.auditor_id = $1 THEN 1 WHEN a.auditor_id IS NULL THEN NULL ELSE 0 END AS BIT) AS is_owner,
               CAST(CASE WHEN a.assigned_to = $1 THEN 1 WHEN a.assigned_to IS NULL THEN NULL ELSE 0 END AS BIT) AS is_assignee
        FROM audits a
