@@ -39,3 +39,19 @@ test("hard delete guards audit history and deleting SOPs leaves linked records i
   const sop = batch("CREATE OR ALTER TRIGGER dbo.trg_sops_on_delete");
   assert.doesNotMatch(sop, /DELETE FROM dbo\.(domains|frameworks|controls|checks)\b/);
 });
+
+test("permanent test deletion protects audits, frozen scope and recorded results", () => {
+  const migration = read("sql/011_protect_test_history.sql");
+  const firstDelete = migration.indexOf("DELETE FROM");
+  for (const table of ["audit_tests", "audit_question_scope", "check_results"]) {
+    assert.ok(migration.indexOf(`FROM dbo.${table} `) > 0);
+    assert.ok(migration.indexOf(`FROM dbo.${table} `) < firstDelete);
+  }
+  assert.doesNotMatch(migration, /DELETE FROM dbo\.(audit_tests|audit_question_scope|check_results)\b/);
+  assert.match(migration, /THROW[^\n]*Archive it instead/);
+});
+
+test("test detail exposes the shared delete dialog and archive under the existing permission", () => {
+  const page = read("src/app/(authed)/tests/[id]/page.tsx");
+  assert.match(page, /canDeleteOrArchive\(user\)[\s\S]*<ArchiveLibraryRecord kind="check"[\s\S]*<DeleteEntityButton entityType="check"/);
+});

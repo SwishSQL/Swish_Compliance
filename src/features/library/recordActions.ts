@@ -4,11 +4,13 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { canDeleteOrArchive, canEditSops, requireUser } from "@/lib/auth/guard";
 import { withTransaction } from "@/lib/db";
+import { sopLinkScope } from "@/features/sops/linkVisibility";
 
 const records = {
   domain: { table: "domains", path: "/domains" },
   framework: { table: "frameworks", path: "/frameworks" },
   control: { table: "controls", path: "/controls" },
+  check: { table: "checks", path: "/tests" },
   checklist_template: { table: "checklist_templates", path: "/checklists/templates" },
 } as const;
 type Kind = keyof typeof records;
@@ -43,6 +45,9 @@ export async function setLibraryArchiveAction(kind: Kind, id: number, archived: 
   if (!Object.hasOwn(records, kind)) throw new Error("Invalid library record.");
   z.number().int().positive().parse(id);
   z.boolean().parse(archived);
+  if (kind === "check" && !(await sopLinkScope(user, "test", id)).targetAllowed) {
+    throw new Error("Not authorized for this test.");
+  }
   const { table, path } = records[kind];
   await withTransaction(async (client) => {
     const changed = await client.query(
