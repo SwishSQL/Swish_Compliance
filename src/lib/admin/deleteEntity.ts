@@ -22,6 +22,7 @@ export type EntityType =
   | "domain"
   | "framework"
   | "control"
+  | "check"
   | "checklist_template"
   | "audit"
   | "capa"
@@ -33,6 +34,7 @@ const ENTITY_TABLE: Record<EntityType, string> = {
   domain: "domains",
   framework: "frameworks",
   control: "controls",
+  check: "checks",
   checklist_template: "checklist_templates",
   audit: "audits",
   capa: "corrective_actions",
@@ -45,6 +47,7 @@ export const ENTITY_LABEL: Record<EntityType, string> = {
   domain: "Domain",
   framework: "Framework",
   control: "Control",
+  check: "Test",
   checklist_template: "Checklist template",
   audit: "Audit",
   capa: "Corrective action",
@@ -57,6 +60,7 @@ export const ENTITY_LIST_PATH: Record<EntityType, string> = {
   domain: "/domains",
   framework: "/frameworks",
   control: "/controls",
+  check: "/tests",
   checklist_template: "/checklists/templates",
   audit: "/audits",
   capa: "/capa",
@@ -235,6 +239,34 @@ export async function getDeleteImpact(
           label: "Audits scoped to this control (will be unlinked, kept)",
           count: await impactCount(`SELECT COUNT(*) n FROM audits WHERE control_id = $1`, id),
           cascaded: false,
+        },
+      ];
+      break;
+    }
+    case "check": {
+      const inAudits = await impactCount(
+        `SELECT COUNT(DISTINCT audit_id) n FROM audit_tests WHERE check_id = $1`,
+        id
+      );
+      const results = await impactCount(
+        `SELECT COUNT(*) n FROM check_results WHERE check_id = $1`,
+        id
+      );
+      if (inAudits > 0 || results > 0) {
+        blockedReason =
+          "This test has audit history or recorded results, so it can't be deleted. " +
+          "Archive it instead — it stays on record but is no longer offered for new audits.";
+      }
+      rows = [
+        { label: "Audits that use this test", count: inAudits, cascaded: false },
+        { label: "Recorded results", count: results, cascaded: true },
+        {
+          label: "Question links to checklists",
+          count: await impactCount(
+            `SELECT COUNT(*) n FROM check_checklist_items WHERE check_id = $1`,
+            id
+          ),
+          cascaded: true,
         },
       ];
       break;
@@ -461,6 +493,21 @@ export async function deleteEntityWithBackup(
     // checklist_template deletion is blocked at the DB level (ON DELETE
     // RESTRICT from audits.template_id) — surface that as a normal error
     // rather than letting a raw Postgres constraint violation bubble up.
+    // Same rule as the preview: a test with audit history or results is
+    // archived, never deleted (the DB trigger would cascade through them).
+    if (type === "check") {
+      const history = await client.query(
+        `SELECT (SELECT COUNT(*) FROM audit_tests WHERE check_id = $1)
+              + (SELECT COUNT(*) FROM check_results WHERE check_id = $1) AS n`,
+        [id]
+      );
+      if (Number(history.rows[0].n) > 0) {
+        throw new Error(
+          "This test has audit history or recorded results and can't be deleted. Archive it instead."
+        );
+      }
+    }
+
     if (type === "checklist_template") {
       const inUse = await client.query<{ n: number }>(
         `SELECT COUNT(*) AS n FROM audits WHERE template_id = $1`,

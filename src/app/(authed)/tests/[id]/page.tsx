@@ -6,7 +6,8 @@ import { PathTrail } from "@/features/shell/library";
 import { getScopedIds, getUserScope } from "@/lib/auth/access";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
-import { requirePermission, canEditSops } from "@/lib/auth/guard";
+import { requirePermission, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
+import DeleteEntityButton from "@/features/admin/delete/DeleteEntityButton";
 import { linkChecklistToTestAction } from "@/features/links/actions";
 import Workspace from "@/features/shell/Workspace";
 import {
@@ -14,7 +15,7 @@ import {
   listCheckResults,
   listLinkedChecklistItems,
 } from "@/features/checks/repository";
-import { recordResultAction } from "@/features/checks/actions";
+import { recordResultAction, updateCheckAction, setCheckArchivedAction } from "@/features/checks/actions";
 import FilePicker from "@/features/sops/FilePicker";
 import { queryAll, queryOne } from "@/lib/db";
 import {
@@ -117,6 +118,28 @@ export default async function CheckDetailPage({
             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs text-gray-500 bg-gray-100">Never run</span>
           )}
           <span className="text-xs text-gray-500">{FREQUENCY_LABEL[check.frequency]}</span>
+          {!check.is_active && (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-600 border border-gray-200">
+              Archived
+            </span>
+          )}
+          <span className="ml-auto flex items-center gap-2">
+            {canEditSops(user) && (
+              <form action={setCheckArchivedAction}>
+                <input type="hidden" name="id" value={check.id} />
+                <input type="hidden" name="archive" value={check.is_active ? "1" : "0"} />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg text-sm border border-gray-300 text-gray-700 hover:bg-gray-50"
+                >
+                  {check.is_active ? "Archive" : "Restore"}
+                </button>
+              </form>
+            )}
+            {canDeleteOrArchive(user) && (
+              <DeleteEntityButton entityType="check" entityId={check.id} label="Test" />
+            )}
+          </span>
         </div>
         <h2 className="text-lg font-bold text-gray-900 mb-1">{check.name}</h2>
         {check.description && <p className="text-sm text-gray-600 mb-3">{check.description}</p>}
@@ -150,6 +173,57 @@ export default async function CheckDetailPage({
           <Field label="Next due">{check.next_due_date ? new Date(check.next_due_date).toLocaleDateString() : "—"}</Field>
         </dl>
       </div>
+
+      {/* Edit panel — native <details>, same roles that may edit controls. */}
+      {canEditSops(user) && (
+        <details className="group bg-white rounded-2xl border border-gray-200 shadow-sm mb-4 overflow-hidden">
+          <summary className="cursor-pointer list-none px-6 py-4 flex items-center gap-2 hover:bg-gray-50">
+            <span className="text-gray-400 transition-transform group-open:rotate-90 select-none">▶</span>
+            <span className="text-sm font-semibold text-gray-700">✏️ Edit test details</span>
+          </summary>
+          <form action={updateCheckAction} className="px-6 pb-6 pt-2 space-y-4 border-t border-gray-100">
+            <input type="hidden" name="id" value={check.id} />
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1.5">
+                Name <span className="text-red-500">*</span>
+              </label>
+              <input
+                name="name"
+                defaultValue={check.name}
+                required
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1.5">Description</label>
+              <textarea
+                name="description"
+                defaultValue={check.description ?? ""}
+                rows={4}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1.5">Frequency</label>
+              <select
+                name="frequency"
+                defaultValue={check.frequency}
+                className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                {Object.entries(FREQUENCY_LABEL).map(([value, label]) => (
+                  <option key={value} value={value}>{label}</option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
+            >
+              Save changes
+            </button>
+          </form>
+        </details>
+      )}
 
       <TestChecklists checklists={checklistSections} />
 

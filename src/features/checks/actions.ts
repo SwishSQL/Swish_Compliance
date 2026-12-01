@@ -6,7 +6,7 @@ import { z } from "zod";
 import { requireUser, canEditSops } from "@/lib/auth/guard";
 import { execute, queryOne } from "@/lib/db";
 import { createCheck, recordResult, getCheck } from "./repository";
-import { recomputeControlHealth } from "../controls/repository";
+import { recomputeControlHealth, recomputeAllControlHealth } from "../controls/repository";
 import { createCapa } from "../capa/repository";
 import { notify } from "@/features/notifications/service";
 import { extractAttachment } from "@/lib/attachments";
@@ -287,4 +287,63 @@ export async function assignTestAction(formData: FormData): Promise<void> {
 
   revalidatePath("/tests");
   revalidatePath(`/tests/${parsed.check_id}`);
+}
+
+const UpdateSchema = z.object({
+  id: z.coerce.number().int().positive(),
+  name: z.string().trim().min(1, "Name is required."),
+  description: z.string().trim().optional().nullable(),
+  frequency: z.enum(["daily", "weekly", "monthly", "quarterly", "annual", "on_demand"]),
+});
+
+/** Edit a test's name, description and frequency (admin / compliance / BE / opex). */
+export async function updateCheckAction(formData: FormData) {
+  const user = await requireUser();
+  if (!canEditSops(user)) throw new Error("Not authorized.");
+  const parsed = UpdateSchema.parse(nullEmpty(Object.fromEntries(formData.entries())));
+  const changed = await execute(
+    `UPDATE checks SET name = $2, description = $3, frequency = $4 WHERE id = $1`,
+    [parsed.id, parsed.name, parsed.description ?? null, parsed.frequency]
+  );
+  if (!changed) throw new Error("Test not found.");
+  await execute(
+    `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
+     VALUES ($1, $2, 'check:updated', 'check', $3, $4)`,
+    [
+      user.id,
+      user.email,
+      parsed.id,
+      JSON.stringify({ name: parsed.name, frequency: parsed.frequency, by_user_name: user.displayName }),
+    ]
+  );
+  revalidatePath(`/tests/${parsed.id}`);
+  revalidatePath("/tests");
+}
+
+/**
+ * Archive (is_active = 0) or restore a test. An archived test keeps all its
+ * history but is no longer offered when scoping new audits.
+ */
+export async function setCheckArchivedAction(formData: FormData) {
+  const user = await requireUser();
+  if (!canEditSops(user)) throw new Error("Not authorized.");
+  const id = Number(formData.get("id"));
+  if (!Number.isInteger(id) || id <= 0) throw new Error("Invalid test.");
+  const archive = formData.get("archive") === "1";
+  const changed = await execute(`UPDATE checks SET is_active = $2 WHERE id = $1`, [id, archive ? 0 : 1]);
+  if (!changed) throw new Error("Test not found.");
+  await execute(
+    `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
+     VALUES ($1, $2, $3, 'check', $4, $5)`,
+    [
+      user.id,
+      user.email,
+      archive ? "check:archived" : "check:restored",
+      id,
+      JSON.stringify({ by_user_name: user.displayName }),
+    ]
+  );
+  await recomputeAllControlHealth();
+  revalidatePath(`/tests/${id}`);
+  revalidatePath("/tests");
 }
