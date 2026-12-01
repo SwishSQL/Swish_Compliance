@@ -206,3 +206,24 @@ export const AUDIT_STATUS_TONE: Record<AuditStatus, string> = {
   closed: "bg-emerald-50 text-emerald-700 border-emerald-200",
   cancelled: "bg-gray-100 text-gray-600 border-gray-300",
 };
+
+/**
+ * Derived table of (check_id, checklist_item_id): the questions each test asks.
+ * Normally the explicit check_checklist_items links; a test that only names a
+ * whole checklist (checks.checklist_template_id) and has no explicit link into
+ * it asks every question of that active checklist. Use as
+ * `JOIN ${TEST_QUESTION_LINKS_SQL} cci ON cci.check_id = ...`.
+ */
+export const TEST_QUESTION_LINKS_SQL = `(
+  SELECT l.check_id, l.checklist_item_id FROM check_checklist_items l
+  UNION
+  SELECT ch.id AS check_id, wi.id AS checklist_item_id
+  FROM checks ch
+  JOIN checklist_templates wt ON wt.id = ch.checklist_template_id AND wt.is_active = 1
+  JOIN checklist_items wi ON wi.template_id = wt.id
+  WHERE NOT EXISTS (
+    SELECT 1 FROM check_checklist_items l2
+    JOIN checklist_items li ON li.id = l2.checklist_item_id
+    WHERE l2.check_id = ch.id AND li.template_id = wt.id
+  )
+)`;

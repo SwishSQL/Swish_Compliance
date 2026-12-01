@@ -1,5 +1,6 @@
 import "server-only";
 import { queryAll } from "@/lib/db";
+import { TEST_QUESTION_LINKS_SQL } from "./types";
 
 /**
  * SOP-first audit scoping.
@@ -113,13 +114,13 @@ export async function loadScopeGraph(): Promise<ScopeGraph> {
                 '[' + (SELECT STRING_AGG(CAST(x.template_id AS NVARCHAR(MAX)), ',')
                               WITHIN GROUP (ORDER BY x.template_id)
                          FROM (SELECT DISTINCT i.template_id
-                                 FROM check_checklist_items cci
+                                 FROM ${TEST_QUESTION_LINKS_SQL} cci
                                  JOIN checklist_items i ON i.id = cci.checklist_item_id
                                 WHERE cci.check_id = ch.id) x) + ']',
                 '[]'
               ) AS template_ids__json,
               (SELECT COUNT(i.id)
-                 FROM check_checklist_items cci
+                 FROM ${TEST_QUESTION_LINKS_SQL} cci
                  JOIN checklist_items i ON i.id = cci.checklist_item_id
                 WHERE cci.check_id = ch.id) AS question_count
        FROM checks ch
@@ -278,7 +279,7 @@ export async function resolveScope(
   const testIds = tests.map((t) => t.id);
   const items = await queryAll<{ template_id: number; question_count: number }>(
     `SELECT i.template_id, COUNT(DISTINCT i.id) AS question_count
-     FROM check_checklist_items cci
+     FROM ${TEST_QUESTION_LINKS_SQL} cci
      JOIN checklist_items i ON i.id = cci.checklist_item_id
      WHERE cci.check_id = ANY($1::int[])
      GROUP BY i.template_id`,

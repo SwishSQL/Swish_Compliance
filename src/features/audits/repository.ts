@@ -3,6 +3,7 @@ import { queryAll, queryOne, execute } from "@/lib/db";
 import { recomputeAllControlHealth } from "@/features/controls/repository";
 import {
   AUDIT_RESPONSE_ANSWERED_SQL,
+  TEST_QUESTION_LINKS_SQL,
   AUDIT_RESPONSE_PERFORMANCE_SQL,
   AUDIT_RESPONSE_SHORTFALL_SQL,
 } from "./types";
@@ -216,7 +217,7 @@ export async function listAuditScopeItems(
      FROM audit_tests at
      JOIN checks                ch  ON ch.id = at.check_id
      LEFT JOIN controls         c   ON c.id  = ch.control_id
-     JOIN check_checklist_items cci ON cci.check_id = at.check_id
+     JOIN ${TEST_QUESTION_LINKS_SQL} cci ON cci.check_id = at.check_id
      JOIN checklist_items       i   ON i.id  = cci.checklist_item_id
      JOIN checklist_templates   t   ON t.id  = i.template_id
      LEFT JOIN audit_responses  r   ON r.audit_id = at.audit_id AND r.item_id = i.id
@@ -260,7 +261,7 @@ export async function getAuditItems(
        UNION
        SELECT cci.checklist_item_id
        FROM audit_tests at
-       JOIN check_checklist_items cci ON cci.check_id = at.check_id
+       JOIN ${TEST_QUESTION_LINKS_SQL} cci ON cci.check_id = at.check_id
        WHERE at.audit_id = $1
      )
      ORDER BY i.template_id, i.sort_order ASC, i.id ASC`,
@@ -534,7 +535,7 @@ export async function computeAuditScore(auditId: number): Promise<{
        UNION
        SELECT cci.checklist_item_id
        FROM audit_tests at
-       JOIN check_checklist_items cci ON cci.check_id = at.check_id
+       JOIN ${TEST_QUESTION_LINKS_SQL} cci ON cci.check_id = at.check_id
        WHERE at.audit_id = $1
      )`,
     [auditId]
