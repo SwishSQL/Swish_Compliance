@@ -13,8 +13,8 @@ export * from "./mapRules";
  *
  * SOP ↔ Framework, the same rule the SOP, Framework and audit-scoping code
  * already use, plus links through controls:
- *   framework    the framework has a direct SOP link
- *   domain       the framework's domain has a direct SOP link
+ *   framework    frameworks.sop_id names the SOP
+ *   domain       the framework's domain names the SOP (domains.sop_id)
  *   home_domain  the framework sits in the SOP's home domain (sops.home_domain_id)
  *   control      a control of the framework is linked to the SOP (control_links 'sop')
  *
@@ -56,11 +56,11 @@ async function visibleSops(user: AuthUser): Promise<Map<number, SopRow>> {
 /** Every stored SOP ↔ Framework link, with how it was made. */
 async function sopFrameworkLinks(): Promise<{ sop_id: number; framework_id: number; via: LinkVia }[]> {
   return queryAll(
-    `SELECT l.sop_id, l.framework_id, N'framework' AS via
-     FROM sop_frameworks l
+    `SELECT f.sop_id AS sop_id, f.id AS framework_id, N'framework' AS via
+     FROM frameworks f WHERE f.sop_id IS NOT NULL
      UNION
      SELECT d.sop_id, f.id, N'domain'
-     FROM frameworks f JOIN sop_domains d ON d.domain_id = f.domain_id
+     FROM frameworks f JOIN domains d ON d.id = f.domain_id WHERE d.sop_id IS NOT NULL
      UNION
      SELECT s.id, f.id, N'home_domain'
      FROM frameworks f JOIN sops s ON s.home_domain_id = f.domain_id

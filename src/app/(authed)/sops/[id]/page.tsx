@@ -105,33 +105,44 @@ export default async function SopDetailPage({
   const transitions = availableTransitions(actor, sop);
   const events = await listSopEvents(id);
 
-  const [sopDomains, sopFrameworks] = await Promise.all([
-    queryAll<{ id: number; name: string; direct: number }>(
-      `SELECT d.id, d.name,
-              CASE WHEN EXISTS (SELECT 1 FROM sop_domains x WHERE x.domain_id = d.id AND x.sop_id = $1)
-                   THEN 1 ELSE 0 END AS direct
-       FROM domains d JOIN sop_domain_membership m ON m.domain_id = d.id
-       WHERE m.sop_id = $1 ORDER BY d.name`, [id]
-    ),
-    queryAll<{ id: number; name: string; direct: number }>(
-      `SELECT f.id, f.name,
-              CASE WHEN EXISTS (SELECT 1 FROM sop_frameworks x WHERE x.framework_id = f.id AND x.sop_id = $1)
-                   THEN 1 ELSE 0 END AS direct
-       FROM frameworks f JOIN sop_framework_membership m ON m.framework_id = f.id
-       WHERE m.sop_id = $1 ORDER BY f.name`, [id]
-    ),
-  ]);
-  const canLinkScope = canEditSops(user) && sop.status !== "archived";
-  const [linkableDomains, linkableFrameworks] = canLinkScope ? await Promise.all([
-    queryAll<{ id: number; name: string }>(
-      `SELECT id, name FROM domains WHERE is_active = 1 AND id NOT IN
-         (SELECT domain_id FROM sop_domains WHERE sop_id = $1) ORDER BY name`, [id]
-    ),
-    queryAll<{ id: number; name: string }>(
-      `SELECT id, name FROM frameworks WHERE is_active = 1 AND id NOT IN
-         (SELECT framework_id FROM sop_frameworks WHERE sop_id = $1) ORDER BY name`, [id]
-    ),
-  ]) : [[], []];
+  // Cross-references (user spec): each SOP has ONE home domain (from its
+  // department); its frameworks are the ones under that home domain.
+  // A domain belongs to this SOP when it names it (domains.sop_id — set on
+  // the New Domain form or by the Link control below) or is its home domain.
+  // `direct` = linked by sop_id, i.e. the link this page can remove.
+  const SOP_DOMAIN_IDS = `SELECT d.id FROM domains d
+     WHERE d.sop_id = $1 OR d.id = (SELECT home_domain_id FROM sops WHERE id = $1)`;
+  const sopDomains = await queryAll<{ id: number; name: string; direct: number }>(
+    `SELECT dm.id, dm.name, CASE WHEN dm.sop_id = $1 THEN 1 ELSE 0 END AS direct
+     FROM domains dm
+     WHERE dm.id IN (${SOP_DOMAIN_IDS})
+     ORDER BY dm.name`,
+    [id]
+  );
+  const sopFrameworks = await queryAll<{ id: number; name: string; direct: number }>(
+    `SELECT f.id, f.name, CASE WHEN f.sop_id = $1 THEN 1 ELSE 0 END AS direct
+     FROM frameworks f
+     WHERE f.sop_id = $1 OR f.domain_id IN (${SOP_DOMAIN_IDS})
+     ORDER BY f.name`,
+    [id]
+  );
+  const canLinkScope = canEditSops(user);
+  const shownDomainIds = new Set(sopDomains.map((d) => d.id));
+  const shownFrameworkIds = new Set(sopFrameworks.map((f) => f.id));
+  const linkableDomains = canLinkScope
+    ? (
+        await queryAll<{ id: number; name: string }>(
+          `SELECT id, name FROM domains WHERE sop_id IS NULL ORDER BY name`
+        )
+      ).filter((d) => !shownDomainIds.has(d.id))
+    : [];
+  const linkableFrameworks = canLinkScope
+    ? (
+        await queryAll<{ id: number; name: string }>(
+          `SELECT id, name FROM frameworks WHERE sop_id IS NULL ORDER BY name`
+        )
+      ).filter((f) => !shownFrameworkIds.has(f.id))
+    : [];
 
   // Acknowledgments — only relevant once the SOP is approved.
   const isApproved = sop.status === "approved";

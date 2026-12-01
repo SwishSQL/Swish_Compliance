@@ -29,7 +29,7 @@ export type ScopeGraphDomain = {
   id: number;
   code: string;
   name: string;
-  sop_ids: number[];
+  sop_id: number | null;
   department_id: number | null;
 };
 
@@ -38,7 +38,7 @@ export type ScopeGraphFramework = {
   code: string;
   name: string;
   domain_id: number | null;
-  sop_ids: number[];
+  sop_id: number | null;
   department_id: number | null;
 };
 
@@ -57,7 +57,7 @@ export type ScopeGraphTest = {
   /** Distinct checklist templates this test pulls questions from. */
   template_ids: number[];
   /** How many checklist questions this test contributes. */
-  question_ids: number[];
+  question_count: number;
 };
 
 export type ScopeGraph = {
@@ -93,19 +93,14 @@ function inDepartmentSql(ownDept: string, sop: string, param: string): string {
 export async function loadScopeGraph(): Promise<ScopeGraph> {
   const [domains, frameworks, controls, tests, sopDepartments] = await Promise.all([
     queryAll<ScopeGraphDomain>(
-      `SELECT d.id, d.code, d.name, d.department_id,
-              COALESCE((SELECT '[' + STRING_AGG(CAST(sop_id AS NVARCHAR(MAX)), ',') + ']'
-                        FROM sop_domains WHERE domain_id = d.id), '[]') AS sop_ids__json
-       FROM domains d WHERE d.is_active = 1
+      `SELECT id, code, name, sop_id, department_id
+       FROM domains WHERE is_active = 1
        ORDER BY sort_order, name`
     ),
     queryAll<ScopeGraphFramework>(
-      `SELECT f.id, f.code, f.name, f.domain_id, COALESCE(f.department_id, d.department_id) AS department_id,
-              COALESCE((SELECT '[' + STRING_AGG(CAST(sop_id AS NVARCHAR(MAX)), ',') + ']'
-                        FROM sop_audit_frameworks WHERE framework_id = f.id), '[]') AS sop_ids__json
-       FROM frameworks f LEFT JOIN domains d ON d.id = f.domain_id
-       WHERE f.is_active = 1 AND (d.id IS NULL OR d.is_active = 1)
-       ORDER BY f.code, f.name`
+      `SELECT id, code, name, domain_id, sop_id, department_id
+       FROM frameworks WHERE is_active = 1
+       ORDER BY code, name`
     ),
     queryAll<ScopeGraphControl>(
       `SELECT TOP (2000) id, code, name, framework_id
@@ -119,16 +114,14 @@ export async function loadScopeGraph(): Promise<ScopeGraph> {
                               WITHIN GROUP (ORDER BY x.template_id)
                          FROM (SELECT DISTINCT i.template_id
                                  FROM check_checklist_items cci
-                                 JOIN checklist_items i ON i.id = cci.checklist_item_id AND i.is_active = 1
-                                 JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
+                                 JOIN checklist_items i ON i.id = cci.checklist_item_id
                                 WHERE cci.check_id = ch.id) x) + ']',
                 '[]'
               ) AS template_ids__json,
-              COALESCE((SELECT '[' + STRING_AGG(CAST(i.id AS NVARCHAR(MAX)), ',') + ']'
+              (SELECT COUNT(i.id)
                  FROM check_checklist_items cci
-                 JOIN checklist_items i ON i.id = cci.checklist_item_id AND i.is_active = 1
-                 JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
-                WHERE cci.check_id = ch.id), '[]') AS question_ids__json
+                 JOIN checklist_items i ON i.id = cci.checklist_item_id
+                WHERE cci.check_id = ch.id) AS question_count
        FROM checks ch
        WHERE ch.is_active = 1
        ORDER BY CASE WHEN ch.code IS NULL THEN 1 ELSE 0 END, ch.code, ch.name`
@@ -190,14 +183,6 @@ export async function resolveScope(
     );
   }
 
-  const activeSops = await queryAll<{ id: number }>(
-    `SELECT id FROM sops WHERE id = ANY($1::int[]) AND status = 'approved'`,
-    [sopIds]
-  );
-  if (activeSops.length !== new Set(sopIds).size) {
-    throw new Error("Choose approved SOPs for the audit.");
-  }
-
   let frameworkRows: { id: number }[] = [];
 
   if (scopeType === "framework") {
@@ -212,10 +197,8 @@ export async function resolveScope(
        LEFT JOIN domains d ON d.id = f.domain_id
        WHERE f.id = $1
          AND f.is_active = 1
-         AND (d.id IS NULL OR d.is_active = 1)
-         AND EXISTS (SELECT 1 FROM sop_audit_frameworks l
-                     WHERE l.framework_id = f.id AND l.sop_id = $2
-                       AND ${inDepartmentSql("COALESCE(f.department_id, d.department_id)", "l.sop_id", "$3")})`,
+         AND COALESCE(f.sop_id, d.sop_id) = $2
+         AND ${inDepartmentSql("COALESCE(f.department_id, d.department_id)", "COALESCE(f.sop_id, d.sop_id)", "$3")}`,
       [input.frameworkId, sopIds[0], departmentId]
     );
     if (frameworkRows.length === 0) {
@@ -233,10 +216,8 @@ export async function resolveScope(
        JOIN domains d ON d.id = f.domain_id
        WHERE d.id = $1
          AND f.is_active = 1
-         AND d.is_active = 1
-         AND EXISTS (SELECT 1 FROM sop_domains l
-                     WHERE l.domain_id = d.id AND l.sop_id = $2
-                       AND ${inDepartmentSql("d.department_id", "l.sop_id", "$3")})`,
+         AND d.sop_id = $2
+         AND ${inDepartmentSql("d.department_id", "d.sop_id", "$3")}`,
       [input.domainId, sopIds[0], departmentId]
     );
   } else {
@@ -248,10 +229,8 @@ export async function resolveScope(
        FROM frameworks f
        LEFT JOIN domains d ON d.id = f.domain_id
        WHERE f.is_active = 1
-         AND (d.id IS NULL OR d.is_active = 1)
-         AND EXISTS (SELECT 1 FROM sop_audit_frameworks l
-                     WHERE l.framework_id = f.id AND l.sop_id = ANY($1::int[])
-                       AND ${inDepartmentSql("COALESCE(f.department_id, d.department_id)", "l.sop_id", "$2")})`,
+         AND COALESCE(f.sop_id, d.sop_id) = ANY($1::int[])
+         AND ${inDepartmentSql("COALESCE(f.department_id, d.department_id)", "COALESCE(f.sop_id, d.sop_id)", "$2")}`,
       [sopIds, departmentId]
     );
   }
@@ -300,8 +279,7 @@ export async function resolveScope(
   const items = await queryAll<{ template_id: number; question_count: number }>(
     `SELECT i.template_id, COUNT(DISTINCT i.id) AS question_count
      FROM check_checklist_items cci
-     JOIN checklist_items i ON i.id = cci.checklist_item_id AND i.is_active = 1
-     JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
+     JOIN checklist_items i ON i.id = cci.checklist_item_id
      WHERE cci.check_id = ANY($1::int[])
      GROUP BY i.template_id`,
     [testIds]

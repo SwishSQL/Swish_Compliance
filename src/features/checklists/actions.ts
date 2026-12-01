@@ -4,10 +4,12 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireUser, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
-import { execute, withTransaction } from "@/lib/db";
+import { execute } from "@/lib/db";
 import {
   createTemplate,
+  updateTemplate,
   addItem,
+  deleteItem,
   recordItemAnswer,
 } from "./repository";
 
@@ -20,9 +22,10 @@ const CreateTplSchema = z.object({
 
 const UpdateTplSchema = z.object({
   id: z.coerce.number().int().positive(),
-  name: z.string().trim().min(1).max(200),
+  name: z.string().trim().min(1),
   description: z.string().trim().optional().nullable(),
   category: z.string().trim().optional().nullable(),
+  is_active: z.coerce.boolean().optional(),
 });
 
 const ItemSchema = z.object({
@@ -57,25 +60,18 @@ export async function createTemplateAction(formData: FormData) {
 
 export async function updateTemplateAction(formData: FormData) {
   const user = await requireUser();
-  if (!canEditSops(user)) throw new Error("Not authorized.");
+  // Header edits (name / description / category / active=archive) ripple
+  // into every audit that's ever used this template. Gated to admin +
+  // compliance (user spec).
+  if (!canDeleteOrArchive(user)) throw new Error("Only admin or compliance can edit a template's header.");
   const raw = Object.fromEntries(formData.entries());
   const parsed = UpdateTplSchema.parse({
     ...raw,
     description: raw.description === "" ? null : raw.description,
     category: raw.category === "" ? null : raw.category,
+    is_active: raw.is_active === "on" || raw.is_active === "true",
   });
-  await withTransaction(async (client) => {
-    const updated = await client.query(
-      "UPDATE checklist_templates SET name = $2, description = $3, category = $4 WHERE id = $1",
-      [parsed.id, parsed.name, parsed.description ?? null, parsed.category ?? null]
-    );
-    if (!updated.rowCount) throw new Error("Checklist not found.");
-    await client.query(
-      `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
-       VALUES ($1, $2, 'update', 'checklist_template', $3, $4)`,
-      [user.id, user.email, parsed.id, JSON.stringify({ name: parsed.name })]
-    );
-  });
+  await updateTemplate(parsed.id, parsed);
   revalidatePath(`/checklists/templates/${parsed.id}`);
   revalidatePath("/checklists/templates");
 }
@@ -123,32 +119,15 @@ export async function recordChecklistItemAnswerAction(formData: FormData) {
 
 export async function deleteItemAction(formData: FormData) {
   const user = await requireUser();
-  if (!canDeleteOrArchive(user)) return { error: "You are not allowed to delete this question." };
-  const id = z.coerce.number().int().positive().parse(formData.get("id"));
-  const templateId = z.coerce.number().int().positive().parse(formData.get("template_id"));
-  try {
-    await withTransaction(async (client) => {
-      const { rows: [item] } = await client.query<{ id: number }>(
-        `SELECT id FROM checklist_items WITH (UPDLOCK, HOLDLOCK)
-         WHERE id = $1 AND template_id = $2`, [id, templateId]
-      );
-      if (!item) return;
-      await client.query("DELETE FROM checklist_items WHERE id = $1", [id]);
-      await client.query(
-        `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
-         VALUES ($1, $2, 'checklist_item:deleted', 'checklist_item', $3, $4)`,
-        [user.id, user.email, id, JSON.stringify({ template_id: templateId })]
-      );
-    });
-  } catch (err) {
-    if (err instanceof Error && err.message.includes("question has audit history")) {
-      return { error: "This question has audit history. Archive it instead." };
-    }
-    console.error("Checklist question deletion failed", err);
-    return { error: "The question could not be deleted." };
-  }
+  // Hard-deletes a question — gated to admin + compliance (user spec).
+  if (!canDeleteOrArchive(user)) throw new Error("Only admin or compliance can delete a question.");
+  const id = Number(formData.get("id"));
+  const templateId = Number(formData.get("template_id"));
+  await deleteItem(id);
+  await execute(
+    `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
+     VALUES ($1, $2, 'checklist_item:deleted', 'checklist_item', $3, $4)`,
+    [user.id, user.email, id, JSON.stringify({ template_id: templateId, by_user_name: user.displayName })]
+  );
   revalidatePath(`/checklists/templates/${templateId}`);
-  revalidatePath("/questions");
-  revalidatePath("/audits/new");
-  return { error: null };
 }

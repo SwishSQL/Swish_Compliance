@@ -86,7 +86,7 @@ export default async function AuditDetailPage({
   // under more than one control on purpose — it is one stored answer, shown
   // in each place it applies.
   const grouped = groupByControl(scopeRows);
-  const testCount = new Set(scopeRows.map((r) => r.test_id).filter(Boolean)).size;
+  const testCount = new Set(scopeRows.map((r) => r.test_id)).size;
 
   // One entry per DISTINCT question: audit_responses is unique on
   // (audit_id, item_id), so progress and findings must not double count a

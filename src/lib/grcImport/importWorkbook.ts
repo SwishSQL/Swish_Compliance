@@ -465,7 +465,7 @@ export async function importGrcWorkbook(
         const res = await client.query<{ id: number }>(
           `DECLARE @out TABLE (id INT);
            MERGE INTO checklist_items WITH (HOLDLOCK) AS tgt
-           USING (SELECT $2 AS code) AS src ON tgt.code = src.code AND tgt.is_active = 1
+           USING (SELECT $2 AS code) AS src ON tgt.code = src.code
            WHEN MATCHED THEN UPDATE SET
              template_id = $1, sort_order = $3,
              question = $4, guidance = $5,

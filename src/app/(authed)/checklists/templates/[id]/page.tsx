@@ -1,4 +1,3 @@
-import { ArchiveLibraryRecord } from "@/features/library/RecordManagement";
 import Link from "next/link";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
@@ -14,7 +13,7 @@ import {
   addItemAction,
   recordChecklistItemAnswerAction,
 } from "@/features/checklists/actions";
-import QuestionManagement from "@/features/checklists/QuestionManagement";
+import DeleteItemButton from "@/features/checklists/DeleteItemButton";
 import DeleteEntityButton from "@/features/admin/delete/DeleteEntityButton";
 import { CHECKLIST_CATEGORIES_FALLBACK } from "@/features/checklists/types";
 import { listOptions } from "@/features/config/repository";
@@ -39,7 +38,7 @@ export default async function ChecklistTemplateDetailPage({
   // Header edits (rename / category / deactivate=archive) and deleting a
   // question cascade into every audit that used this template, so they're
   // gated to admin + compliance. `isAdmin` here means "can edit header".
-  const isAdmin = canEdit;
+  const isAdmin = canDeleteOrArchive(user);
 
   const dbCategories = await listOptions("checklist_category", true);
   const categories =
@@ -55,8 +54,7 @@ export default async function ChecklistTemplateDetailPage({
       userLabel={user.displayName}
     >
       {canDelete && (
-        <div className="mb-3 flex justify-end gap-2">
-          <ArchiveLibraryRecord kind="checklist_template" id={tpl.id} active={tpl.is_active} />
+        <div className="flex justify-end mb-3">
           <DeleteEntityButton
             entityType="checklist_template"
             entityId={tpl.id}
@@ -156,6 +154,10 @@ export default async function ChecklistTemplateDetailPage({
                 />
               </div>
               <div className="flex items-center gap-3">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" name="is_active" defaultChecked={tpl.is_active} className="accent-brand-700" />
+                  Active
+                </label>
                 <button
                   type="submit"
                   className="ml-auto bg-brand-700 hover:bg-brand-800 text-white px-4 py-1.5 rounded-lg text-sm font-medium"
@@ -191,12 +193,13 @@ export default async function ChecklistTemplateDetailPage({
               <th className="text-left px-5 py-3 font-medium w-20">Weight</th>
               <th className="text-left px-5 py-3 font-medium w-24">Critical?</th>
               <th className="text-left px-5 py-3 font-medium">Answer</th>
+              {canDelete && <th className="text-right px-5 py-3 font-medium w-20"></th>}
             </tr>
           </thead>
           <tbody>
             {items.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-5 py-8 text-center text-gray-400">
+                <td colSpan={canDelete ? 6 : 5} className="px-5 py-8 text-center text-gray-400">
                   No items yet. Add the first question below.
                 </td>
               </tr>
@@ -215,7 +218,6 @@ export default async function ChecklistTemplateDetailPage({
                         spec: no description under each question). It still
                         exists on the item and can surface during audits. */}
                     <div className="text-gray-900">{item.question}</div>
-                    <QuestionManagement item={item} canEdit={canEdit && tpl.is_active} canDelete={canDelete} />
                   </td>
                   <td className="px-5 py-3 text-gray-600">×{item.weight}</td>
                   <td className="px-5 py-3">
@@ -264,7 +266,7 @@ export default async function ChecklistTemplateDetailPage({
                         )}
                       </div>
                     )}
-                    {item.is_active && tpl.is_active && <form
+                    <form
                       action={recordChecklistItemAnswerAction}
                       className="flex flex-wrap items-start gap-2"
                     >
@@ -300,9 +302,17 @@ export default async function ChecklistTemplateDetailPage({
                       >
                         Save
                       </button>
-                    </form>}
+                    </form>
                   </td>
-
+                  {canDelete && (
+                    <td className="px-5 py-3 text-right">
+                      <DeleteItemButton
+                        itemId={item.id}
+                        templateId={tpl.id}
+                        question={item.question}
+                      />
+                    </td>
+                  )}
                 </tr>
               );
             })}

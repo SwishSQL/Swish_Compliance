@@ -52,8 +52,6 @@ const pi = (name) => `"${String(name).replace(/"/g, '""')}"`; // PostgreSQL iden
 
 /** Tables whose rows are created by sql/002_seed.sql or the bootstrap admin. */
 const SEEDED_TABLES = new Set(["brands", "departments", "divisions", "config_options", "org_units", "users"]);
-// These SQL Server tables are rebuilt from the copied source relationships.
-const DERIVED_LIBRARY_TABLES = new Set(["sop_domains", "sop_frameworks", "sop_tests", "audit_question_scope"]);
 const BYTE_BUDGET = 4 * 1024 * 1024; // per INSERT statement
 const MAX_PARAMS = 2000; // SQL Server allows 2,100 per request
 
@@ -267,12 +265,7 @@ async function main() {
       srcByTable.get(r.table_name).set(r.column_name, r.udt_name);
     }
     const problems = [];
-    const copyOrder = model.order.filter((name) => !DERIVED_LIBRARY_TABLES.has(name));
-    for (const name of copyOrder) {
-      const t = model.tables.get(name);
-      if (name === "checklist_items" && !srcByTable.get(name)?.has("is_active")) {
-        t.columns = t.columns.filter((column) => column.col !== "is_active");
-      }
+    for (const t of model.tables.values()) {
       const s = srcByTable.get(t.name);
       if (!s) { problems.push(`table "${t.name}" is missing in PostgreSQL`); continue; }
       for (const c of t.columns) {
@@ -282,10 +275,6 @@ async function main() {
       for (const name of s.keys()) {
         if (!t.columns.some((c) => c.col === name)) problems.push(`PostgreSQL has column ${t.name}.${name} that SQL Server does not (data would be lost)`);
       }
-    }
-    const unexpectedSourceLinks = [...DERIVED_LIBRARY_TABLES].filter((name) => srcByTable.has(name));
-    if (unexpectedSourceLinks.length) {
-      problems.push(`PostgreSQL contains library or audit scope data the legacy importer cannot copy: ${unexpectedSourceLinks.join(", ")}`);
     }
     const extraTables = [...srcByTable.keys()].filter((n) => !model.tables.has(n) && n !== "schema_migrations");
     if (problems.length) {
@@ -300,9 +289,7 @@ async function main() {
     const srcCounts = new Map();
     const tgtCounts = new Map();
     for (const name of model.order) {
-      srcCounts.set(name, DERIVED_LIBRARY_TABLES.has(name)
-        ? 0
-        : Number((await client.query(`SELECT COUNT(*) AS n FROM ${pi(name)}`)).rows[0].n));
+      srcCounts.set(name, Number((await client.query(`SELECT COUNT(*) AS n FROM ${pi(name)}`)).rows[0].n));
       tgtCounts.set(name, (await pool.request().query(`SELECT COUNT(*) AS n FROM dbo.${qi(name)}`)).recordset[0].n);
     }
 
@@ -338,7 +325,7 @@ async function main() {
     }
     for (const name of [...model.order].reverse()) await run(`DELETE FROM dbo.${qi(name)}`);
 
-    for (const name of copyOrder) {
+    for (const name of model.order) {
       const t = model.tables.get(name);
       const total = srcCounts.get(name);
       if (t.identity) await run(`SET IDENTITY_INSERT dbo.${qi(name)} ON`);
@@ -402,7 +389,7 @@ async function main() {
     log("== 6/6  Verifying every cell against PostgreSQL");
     let mismatches = 0;
     const digest = crypto.createHash("sha256");
-    for (const name of copyOrder) {
+    for (const name of model.order) {
       const t = model.tables.get(name);
       const total = srcCounts.get(name);
       const actual = (await new sql.Request(tx).query(`SELECT COUNT(*) AS n FROM dbo.${qi(name)}`)).recordset[0].n;
@@ -439,10 +426,9 @@ async function main() {
 
     if (mismatches > 0) throw new Error(`Verification failed (${mismatches} problem(s)); nothing was changed in SQL Server.`);
 
-    await run("EXEC dbo.backfill_sop_links_and_audit_scope;");
     await tx.commit();
     tx = null;
-    log(`\nDone. ${totalRows} rows in ${copyOrder.length} tables copied and verified.`);
+    log(`\nDone. ${totalRows} rows in ${model.order.length} tables copied and verified.`);
     log(`Content fingerprint (same value on any re-run of identical data): ${digest.digest("hex").slice(0, 16)}`);
     log("Start the application now; sign in with the same users and passwords as the old system.");
   } finally {

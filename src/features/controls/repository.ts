@@ -150,7 +150,8 @@ const AUDIT_FINDINGS_BY_CONTROL_CTE = `
     FROM audit_responses r
     JOIN audits a ON a.id = r.audit_id AND a.status IN ('submitted','closed')
     JOIN audit_tests at ON at.audit_id = a.id
-    JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
+    JOIN check_checklist_items cci
+      ON cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
     JOIN checks ch ON ch.id = at.check_id AND ch.control_id IS NOT NULL
     LEFT JOIN corrective_actions ca
       ON ca.source_audit_id = a.id AND ca.source_item_id = r.item_id
@@ -168,7 +169,8 @@ export function openAuditFindingsSql(controlRef: string): string {
       FROM audit_responses r
       JOIN audits a ON a.id = r.audit_id AND a.status IN ('submitted','closed')
       JOIN audit_tests at ON at.audit_id = a.id
-      JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
+      JOIN check_checklist_items cci
+        ON cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
       JOIN checks ch ON ch.id = at.check_id AND ch.control_id = ${controlRef}
       LEFT JOIN corrective_actions ca
         ON ca.source_audit_id = a.id AND ca.source_item_id = r.item_id
@@ -303,7 +305,8 @@ export async function listControlRates(
        FROM audit_responses r
        JOIN audits a ON a.id = r.audit_id AND a.status IN ('submitted','closed')
        JOIN audit_tests at ON at.audit_id = a.id
-       JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
+       JOIN check_checklist_items cci
+         ON cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
        JOIN checks ch ON ch.id = at.check_id AND ch.control_id IS NOT NULL
        WHERE r.yes_percent IS NOT NULL ${only}
      ) answers
@@ -399,7 +402,8 @@ export async function listControlAuditResults(
        SELECT 1
        FROM audit_tests at
        JOIN checks ch ON ch.id = at.check_id AND ch.control_id = $1
-       JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
+       JOIN check_checklist_items cci
+         ON cci.check_id = at.check_id AND cci.checklist_item_id = r.item_id
        WHERE at.audit_id = a.id
      )
      AND (r.yes_count IS NOT NULL OR r.yes_percent IS NOT NULL)

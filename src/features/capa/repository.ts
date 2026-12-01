@@ -109,12 +109,12 @@ export async function getCapaAuditorContext(
        ctrl.code       AS control_code,   ctrl.name AS control_name,
        -- Pick the FIRST test that surfaced this item for this audit
        (SELECT TOP (1) ch.code FROM audit_tests at
-        JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+        JOIN check_checklist_items cci ON cci.check_id = at.check_id
         JOIN checks ch ON ch.id = at.check_id
         WHERE at.audit_id = a.id AND cci.checklist_item_id = i.id
         ORDER BY ch.id) AS test_code,
        (SELECT TOP (1) ch.name FROM audit_tests at
-        JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+        JOIN check_checklist_items cci ON cci.check_id = at.check_id
         JOIN checks ch ON ch.id = at.check_id
         WHERE at.audit_id = a.id AND cci.checklist_item_id = i.id
         ORDER BY ch.id) AS test_name,
@@ -340,16 +340,16 @@ export async function listAuditFindings(filters: {
        -- do JOIN because they need code + name off checks.
        (SELECT TOP (1) at.check_id
         FROM audit_tests at
-        JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+        JOIN check_checklist_items cci ON cci.check_id = at.check_id
         WHERE at.audit_id = a.id AND cci.checklist_item_id = i.id
         ORDER BY at.check_id) AS test_id,
        (SELECT TOP (1) ch.code FROM audit_tests at
-        JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+        JOIN check_checklist_items cci ON cci.check_id = at.check_id
         JOIN checks ch ON ch.id = at.check_id
         WHERE at.audit_id = a.id AND cci.checklist_item_id = i.id
         ORDER BY ch.id) AS test_code,
        (SELECT TOP (1) ch.name FROM audit_tests at
-        JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+        JOIN check_checklist_items cci ON cci.check_id = at.check_id
         JOIN checks ch ON ch.id = at.check_id
         WHERE at.audit_id = a.id AND cci.checklist_item_id = i.id
         ORDER BY ch.id) AS test_name,

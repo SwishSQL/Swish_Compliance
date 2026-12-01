@@ -1,6 +1,5 @@
-import QuestionManagement from "@/features/checklists/QuestionManagement";
 import Link from "next/link";
-import { canDeleteOrArchive, canEditSops, requirePermission } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
 import { listAllQuestions } from "@/features/checklists/repository";
 import { queryAll } from "@/lib/db";
@@ -120,10 +119,7 @@ export default async function QuestionsPage({
             )}
             {questions.map((q) => (
               <tr key={q.id} className="border-t border-gray-100 hover:bg-gray-50 align-top">
-                <td className="px-4 py-3 text-gray-900">
-                  {q.question}
-                  <QuestionManagement item={q} canEdit={canEditSops(user)} canDelete={canDeleteOrArchive(user)} />
-                </td>
+                <td className="px-4 py-3 text-gray-900">{q.question}</td>
                 <td className="px-4 py-3">
                   <Link
                     href={`/checklists/templates/${q.template_id}`}

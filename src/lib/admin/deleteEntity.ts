@@ -82,6 +82,17 @@ export type DeleteImpact = {
   blockedReason: string | null;
 };
 
+/**
+ * Deleting a SOP also deletes everything built under it: the domains that
+ * name it, the frameworks of those domains (or naming the SOP directly), the
+ * controls of those frameworks and the tests of those controls. Audits and
+ * CAPAs are records of what happened, so they are kept (just unlinked).
+ */
+const SOP_DOMAINS_SQL = `SELECT id FROM domains WHERE sop_id = $1`;
+const SOP_FRAMEWORKS_SQL = `SELECT id FROM frameworks WHERE sop_id = $1 OR domain_id IN (${SOP_DOMAINS_SQL})`;
+const SOP_CONTROLS_SQL = `SELECT id FROM controls WHERE framework_id IN (${SOP_FRAMEWORKS_SQL})`;
+const SOP_TESTS_SQL = `SELECT id FROM checks WHERE control_id IN (${SOP_CONTROLS_SQL})`;
+
 async function impactCount(sql: string, id: number): Promise<number> {
   const row = await queryOne<{ n: string }>(sql, [id]);
   return Number(row?.n ?? 0);
@@ -115,9 +126,6 @@ export async function getDeleteImpact(
 
   switch (type) {
     case "sop": {
-      const auditsUsing = await impactCount(`SELECT COUNT(*) n FROM audits a WHERE a.policy_id = $1 OR EXISTS
-      (SELECT 1 FROM audit_sops s WHERE s.audit_id = a.id AND s.sop_id = $1)`, id);
-      if (auditsUsing > 0) blockedReason = "This record is used in audit history. Archive it instead.";
       rows = [
         {
           label: "Version history entries",
@@ -133,26 +141,44 @@ export async function getDeleteImpact(
           cascaded: true,
         },
         {
-          label: "Direct library links (linked records are kept)",
+          label: "Domains under this SOP",
+          count: await impactCount(`SELECT COUNT(*) n FROM (${SOP_DOMAINS_SQL}) x`, id),
+          cascaded: true,
+        },
+        {
+          label: "Frameworks under this SOP",
+          count: await impactCount(`SELECT COUNT(*) n FROM (${SOP_FRAMEWORKS_SQL}) x`, id),
+          cascaded: true,
+        },
+        {
+          label: "Controls under those frameworks",
+          count: await impactCount(`SELECT COUNT(*) n FROM (${SOP_CONTROLS_SQL}) x`, id),
+          cascaded: true,
+        },
+        {
+          label: "Tests under those controls",
+          count: await impactCount(`SELECT COUNT(*) n FROM (${SOP_TESTS_SQL}) x`, id),
+          cascaded: true,
+        },
+        {
+          // Counts every audit that names this SOP at all (migration
+          // 055 — an audit can cover several), not just the ones where
+          // it happens to be the first/primary one.
+          label: "Audits scoped to this SOP (will be unlinked, kept)",
           count: await impactCount(
-            `SELECT (SELECT COUNT(*) FROM sop_domains WHERE sop_id = $1) +
-                    (SELECT COUNT(*) FROM sop_frameworks WHERE sop_id = $1) +
-                    (SELECT COUNT(*) FROM sop_tests WHERE sop_id = $1) +
-                    (SELECT COUNT(*) FROM control_links WHERE entity_type = 'sop' AND entity_id = $1) n`,
+            `SELECT COUNT(*) n FROM (
+               SELECT id FROM audits WHERE policy_id = $1
+               UNION
+               SELECT audit_id FROM audit_sops WHERE sop_id = $1
+             ) x`,
             id
           ),
           cascaded: false,
         },
-        { label: "Audits using this record", count: auditsUsing, cascaded: false },
       ];
       break;
     }
     case "domain": {
-      const auditsUsing = await impactCount(`SELECT COUNT(*) n FROM audits a WHERE a.domain_id = $1 OR EXISTS
-      (SELECT 1 FROM audit_tests t JOIN checks ch ON ch.id = t.check_id
-       JOIN controls c ON c.id = ch.control_id JOIN frameworks f ON f.id = c.framework_id
-       WHERE t.audit_id = a.id AND f.domain_id = $1)`, id);
-      if (auditsUsing > 0) blockedReason = "This record is used in audit history. Archive it instead.";
       rows = [
         {
           label: "Frameworks under this domain (will be unlinked, kept)",
@@ -164,15 +190,15 @@ export async function getDeleteImpact(
           count: await impactCount(`SELECT COUNT(*) n FROM user_domains WHERE domain_id = $1`, id),
           cascaded: true,
         },
-        { label: "Audits using this record", count: auditsUsing, cascaded: false },
+        {
+          label: "Audits scoped to this domain (will be unlinked, kept)",
+          count: await impactCount(`SELECT COUNT(*) n FROM audits WHERE domain_id = $1`, id),
+          cascaded: false,
+        },
       ];
       break;
     }
     case "framework": {
-      const auditsUsing = await impactCount(`SELECT COUNT(*) n FROM audits a WHERE a.framework_id = $1 OR EXISTS
-      (SELECT 1 FROM audit_tests t JOIN checks ch ON ch.id = t.check_id
-       JOIN controls c ON c.id = ch.control_id WHERE t.audit_id = a.id AND c.framework_id = $1)`, id);
-      if (auditsUsing > 0) blockedReason = "This record is used in audit history. Archive it instead.";
       rows = [
         {
           label: "Controls under this framework (will be unlinked, kept)",
@@ -182,15 +208,15 @@ export async function getDeleteImpact(
           ),
           cascaded: false,
         },
-        { label: "Audits using this record", count: auditsUsing, cascaded: false },
+        {
+          label: "Audits scoped to this framework (will be unlinked, kept)",
+          count: await impactCount(`SELECT COUNT(*) n FROM audits WHERE framework_id = $1`, id),
+          cascaded: false,
+        },
       ];
       break;
     }
     case "control": {
-      const auditsUsing = await impactCount(`SELECT COUNT(*) n FROM audits a WHERE a.control_id = $1 OR EXISTS
-      (SELECT 1 FROM audit_tests t JOIN checks ch ON ch.id = t.check_id
-       WHERE t.audit_id = a.id AND ch.control_id = $1)`, id);
-      if (auditsUsing > 0) blockedReason = "This record is used in audit history. Archive it instead.";
       rows = [
         {
           label: "Traceability links (SOP/document/audit/check/CAPA)",
@@ -205,20 +231,23 @@ export async function getDeleteImpact(
           count: await impactCount(`SELECT COUNT(*) n FROM checks WHERE control_id = $1`, id),
           cascaded: false,
         },
-        { label: "Audits using this record", count: auditsUsing, cascaded: false },
+        {
+          label: "Audits scoped to this control (will be unlinked, kept)",
+          count: await impactCount(`SELECT COUNT(*) n FROM audits WHERE control_id = $1`, id),
+          cascaded: false,
+        },
       ];
       break;
     }
     case "checklist_template": {
       const auditsUsing = await impactCount(
-        `SELECT COUNT(*) n FROM audits a WHERE a.template_id = $1 OR EXISTS (
-           SELECT 1 FROM audit_question_scope q JOIN checklist_items i ON i.id = q.checklist_item_id
-           WHERE q.audit_id = a.id AND i.template_id = $1
-         )`,
+        `SELECT COUNT(*) n FROM audits WHERE template_id = $1`,
         id
       );
       if (auditsUsing > 0) {
-        blockedReason = "This checklist is used in audit history. Archive it instead.";
+        blockedReason = `${auditsUsing} audit${
+          auditsUsing === 1 ? " uses" : "s use"
+        } this template directly and must be reassigned or deleted first.`;
       }
       rows = [
         {
@@ -449,6 +478,36 @@ export async function deleteEntityWithBackup(
        VALUES ($1, $2, $3, $4)`,
       [type, id, JSON.stringify(snapshot), actor.id]
     );
+
+    // A SOP takes its domains, frameworks, controls and tests with it. Each
+    // is snapshotted like the SOP itself, then deleted children-first.
+    if (type === "sop") {
+      const tiers: { entity: string; table: string; ids: string }[] = [
+        { entity: "check", table: "checks", ids: SOP_TESTS_SQL },
+        { entity: "control", table: "controls", ids: SOP_CONTROLS_SQL },
+        { entity: "framework", table: "frameworks", ids: SOP_FRAMEWORKS_SQL },
+        { entity: "domain", table: "domains", ids: SOP_DOMAINS_SQL },
+      ];
+      for (const t of tiers) {
+        const rows = (
+          await client.query(`SELECT * FROM ${t.table} WHERE id IN (${t.ids})`, [id])
+        ).rows;
+        for (const r of rows) {
+          await client.query(
+            `INSERT INTO deleted_records (entity_type, entity_id, snapshot, deleted_by)
+             VALUES ($1, $2, $3, $4)`,
+            [t.entity, r.id, JSON.stringify(r), actor.id]
+          );
+        }
+      }
+      await client.query(
+        `DELETE FROM control_links WHERE control_id IN (${SOP_CONTROLS_SQL})`,
+        [id]
+      );
+      for (const t of tiers) {
+        await client.query(`DELETE FROM ${t.table} WHERE id IN (${t.ids})`, [id]);
+      }
+    }
 
     // Polymorphic links (control_links.entity_type/entity_id) aren't real
     // FKs, so nothing cascades them automatically.

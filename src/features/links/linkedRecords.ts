@@ -83,13 +83,14 @@ const controlsOfSops = (sopIds: number[]) =>
     ? Promise.resolve([])
     : ids(
         `SELECT c.id FROM controls c
+         LEFT JOIN frameworks f ON f.id = c.framework_id
+         LEFT JOIN domains d ON d.id = f.domain_id
          WHERE c.is_active = 1 AND (
            EXISTS (SELECT 1 FROM control_links cl
                    WHERE cl.control_id = c.id AND cl.entity_type = 'sop'
                      AND cl.entity_id IN (SELECT CAST(value AS INT) FROM OPENJSON($1)))
-           OR EXISTS (SELECT 1 FROM sop_framework_membership sm
-                      WHERE sm.framework_id = c.framework_id
-                        AND sm.sop_id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))))`,
+           OR f.sop_id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))
+           OR d.sop_id IN (SELECT CAST(value AS INT) FROM OPENJSON($1)))`,
         [json(sopIds)]
       );
 
@@ -102,9 +103,11 @@ const sopsOfControls = (controlIds: number[]) =>
          WHERE cl.entity_type = 'sop'
            AND cl.control_id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))
          UNION
-         SELECT sm.sop_id FROM controls c
-         JOIN sop_framework_membership sm ON sm.framework_id = c.framework_id
-         WHERE c.id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))`,
+         SELECT COALESCE(f.sop_id, d.sop_id) FROM controls c
+         JOIN frameworks f ON f.id = c.framework_id
+         LEFT JOIN domains d ON d.id = f.domain_id
+         WHERE c.id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))
+           AND COALESCE(f.sop_id, d.sop_id) IS NOT NULL`,
         [json(controlIds)]
       );
 
@@ -150,7 +153,7 @@ const capasOf = (auditIds: number[], testIds: number[], controlIds: number[]) =>
      WHERE ca.source_audit_id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))
        AND EXISTS (
          SELECT 1 FROM audit_tests at
-         JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+         JOIN check_checklist_items cci ON cci.check_id = at.check_id
          WHERE at.audit_id = ca.source_audit_id
            AND cci.checklist_item_id = ca.source_item_id
            AND at.check_id IN (SELECT CAST(value AS INT) FROM OPENJSON($2)))
@@ -175,12 +178,7 @@ async function resolveChain(kind: LinkedKind, id: number): Promise<Ids> {
   switch (kind) {
     case "sop": {
       const controls = await controlsOfSops([id]);
-      const [inheritedTests, directTests] = await Promise.all([
-        testsOfControls(controls),
-        ids(`SELECT st.test_id AS id FROM sop_tests st JOIN checks ch ON ch.id = st.test_id
-             WHERE st.sop_id = $1 AND ch.is_active = 1`, [id]),
-      ]);
-      const tests = [...new Set([...inheritedTests, ...directTests])];
+      const tests = await testsOfControls(controls);
       // Audits performed against this SOP — not every audit that happened
       // to share one of its tests with another SOP.
       const [checklists, audits] = await Promise.all([
@@ -210,15 +208,14 @@ async function resolveChain(kind: LinkedKind, id: number): Promise<Ids> {
     case "test": {
       const tests = [id];
       const controls = await controlsOfTests(tests);
-      const [inherited, direct, checklists, audits] = await Promise.all([
+      const [sops, checklists, audits] = await Promise.all([
         sopsOfControls(controls),
-        ids(`SELECT sop_id AS id FROM sop_tests WHERE test_id = $1`, [id]),
         checklistsOfTests(tests),
         auditsOfTests(tests),
       ]);
       // Only this test's findings — not every CAPA of its control.
       const capas = await capasOf(audits, tests, []);
-      return { sops: [...new Set([...inherited, ...direct])], controls, tests, checklists, audits, capas };
+      return { sops, controls, tests, checklists, audits, capas };
     }
     case "checklist": {
       const tests = await ids(
@@ -235,7 +232,7 @@ async function resolveChain(kind: LinkedKind, id: number): Promise<Ids> {
           `SELECT a.id FROM audits a
            WHERE a.status <> 'cancelled' AND (a.template_id = $1 OR EXISTS (
              SELECT 1 FROM audit_tests at
-             JOIN audit_question_scope cci ON cci.audit_id = at.audit_id AND cci.check_id = at.check_id
+             JOIN check_checklist_items cci ON cci.check_id = at.check_id
              JOIN checklist_items i ON i.id = cci.checklist_item_id
              WHERE at.audit_id = a.id AND i.template_id = $1))`,
           [id]
@@ -258,8 +255,7 @@ async function resolveChain(kind: LinkedKind, id: number): Promise<Ids> {
            UNION SELECT policy_id FROM audits WHERE id = $1 AND policy_id IS NOT NULL`,
           [id]
         ),
-        ids(`SELECT DISTINCT i.template_id AS id FROM audit_question_scope q
-             JOIN checklist_items i ON i.id = q.checklist_item_id WHERE q.audit_id = $1`, [id]),
+        checklistsOfTests(tests),
         ids(`SELECT id FROM corrective_actions WHERE source_audit_id = $1`, [id]),
       ]);
       return { sops, controls, tests, checklists, audits: [id], capas };

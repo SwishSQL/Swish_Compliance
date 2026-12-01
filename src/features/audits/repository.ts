@@ -1,5 +1,5 @@
 import "server-only";
-import { queryAll, queryOne, execute, type TxClient } from "@/lib/db";
+import { queryAll, queryOne, execute } from "@/lib/db";
 import { recomputeAllControlHealth } from "@/features/controls/repository";
 import {
   AUDIT_RESPONSE_ANSWERED_SQL,
@@ -206,26 +206,21 @@ export async function listAuditScopeItems(
   return queryAll<AuditScopeRow>(
     `SELECT
        c.id     AS control_id, c.code AS control_code, c.name AS control_name,
-       COALESCE(ch.id, 0) AS test_id, ch.code AS test_code,
-       COALESCE(ch.name, N'Historical checklist') AS test_name,
+       ch.id    AS test_id,    ch.code AS test_code, ch.name AS test_name,
        t.id     AS template_id, t.code AS template_code, t.name AS template_name,
        i.id     AS item_id,    i.code AS item_code, i.sort_order AS item_sort_order,
        i.question, i.weight, i.is_critical,
        r.response, r.yes_percent, r.no_percent, r.na_percent,
        r.yes_count, r.no_count, r.na_count,
        r.notes, r.evidence_url, r.evidence_name, r.evidence_mime
-     FROM audit_question_scope q
-     JOIN audits a ON a.id = q.audit_id
-     LEFT JOIN checks ch ON ch.id = q.check_id
-     LEFT JOIN controls c ON c.id = COALESCE(ch.control_id, a.control_id)
-     JOIN checklist_items i ON i.id = q.checklist_item_id
-     JOIN checklist_templates t ON t.id = i.template_id
-     LEFT JOIN audit_responses r ON r.audit_id = q.audit_id AND r.item_id = i.id
-     WHERE q.audit_id = $1
-       AND (q.check_id IS NOT NULL OR NOT EXISTS (
-         SELECT 1 FROM audit_question_scope x
-         WHERE x.audit_id = q.audit_id AND x.checklist_item_id = i.id AND x.check_id IS NOT NULL
-       ))
+     FROM audit_tests at
+     JOIN checks                ch  ON ch.id = at.check_id
+     LEFT JOIN controls         c   ON c.id  = ch.control_id
+     JOIN check_checklist_items cci ON cci.check_id = at.check_id
+     JOIN checklist_items       i   ON i.id  = cci.checklist_item_id
+     JOIN checklist_templates   t   ON t.id  = i.template_id
+     LEFT JOIN audit_responses  r   ON r.audit_id = at.audit_id AND r.item_id = i.id
+     WHERE at.audit_id = $1
      ORDER BY CASE WHEN c.id IS NULL THEN 1 ELSE 0 END,
               CASE WHEN c.code IS NULL THEN 1 ELSE 0 END, c.code, c.id,
               CASE WHEN ch.code IS NULL THEN 1 ELSE 0 END, ch.code, ch.id, t.name, i.sort_order, i.id`,
@@ -260,14 +255,20 @@ export async function getAuditItems(
      FROM checklist_items i
      LEFT JOIN audit_responses r ON r.item_id = i.id AND r.audit_id = $1
      WHERE i.id IN (
-       SELECT q.checklist_item_id FROM audit_question_scope q WHERE q.audit_id = $1
+       SELECT ci.id FROM checklist_items ci
+       WHERE ci.template_id = (SELECT template_id FROM audits WHERE id = $1)
+       UNION
+       SELECT cci.checklist_item_id
+       FROM audit_tests at
+       JOIN check_checklist_items cci ON cci.check_id = at.check_id
+       WHERE at.audit_id = $1
      )
      ORDER BY i.template_id, i.sort_order ASC, i.id ASC`,
     [auditId]
   );
 }
 
-export async function createAudit(client: TxClient, input: {
+export async function createAudit(input: {
   /** Optional since migration 038 — audits now scope by tests, not a
    *  single template. Kept around so legacy audits keep working. */
   template_id?: number | null;
@@ -294,14 +295,13 @@ export async function createAudit(client: TxClient, input: {
   objective?: string | null;
   notes?: string | null;
 }): Promise<number> {
-  const { rows: [row] } = await client.query<{ id: number }>(
-    `DECLARE @created TABLE (id INT);
-     INSERT INTO audits
+  const row = await queryOne<{ id: number }>(
+    `INSERT INTO audits
        (template_id, brand_id, department_id, location, auditor_id, audit_date,
         policy_id, framework_id, domain_id, control_id,
         start_at, end_at, assigned_to,
         scope_type, auditee_id, reviewer_id, objective, notes, auditee_custom_name)
-     OUTPUT INSERTED.id INTO @created
+     OUTPUT INSERTED.id
      VALUES ($1, $2, $3, $4, $5, COALESCE(CAST($6 AS DATE), CAST(SYSUTCDATETIME() AS DATE)),
              $7, $8, $9, $10,
              -- <input type="datetime-local"> sends "YYYY-MM-DDTHH:MM", which
@@ -309,8 +309,7 @@ export async function createAudit(client: TxClient, input: {
              CAST(IIF(LEN($11) = 16, $11 + ':00', $11) AS DATETIMEOFFSET(3)),
              CAST(IIF(LEN($12) = 16, $12 + ':00', $12) AS DATETIMEOFFSET(3)),
              $13,
-             $14, $15, $16, $17, $18, $19);
-     SELECT id FROM @created`,
+             $14, $15, $16, $17, $18, $19)`,
     [
       input.template_id ?? null,
       input.brand_id ?? null,
@@ -338,9 +337,9 @@ export async function createAudit(client: TxClient, input: {
 
 /** Record every SOP an audit covers (migration 055) — policy_id on the
  *  audits row itself is just the first of these, for backward-compat. */
-export async function insertAuditSops(client: TxClient, auditId: number, sopIds: number[]): Promise<void> {
+export async function insertAuditSops(auditId: number, sopIds: number[]): Promise<void> {
   if (sopIds.length === 0) return;
-  await client.query(
+  await execute(
     `INSERT INTO audit_sops (audit_id, sop_id)
      SELECT DISTINCT $1, CAST(j.value AS INT) FROM OPENJSON($2) j
      WHERE NOT EXISTS (
@@ -530,7 +529,13 @@ export async function computeAuditScore(auditId: number): Promise<{
      FROM checklist_items i
      LEFT JOIN audit_responses r ON r.item_id = i.id AND r.audit_id = $1
      WHERE i.id IN (
-       SELECT q.checklist_item_id FROM audit_question_scope q WHERE q.audit_id = $1
+       SELECT ci.id FROM checklist_items ci
+       WHERE ci.template_id = (SELECT template_id FROM audits WHERE id = $1)
+       UNION
+       SELECT cci.checklist_item_id
+       FROM audit_tests at
+       JOIN check_checklist_items cci ON cci.check_id = at.check_id
+       WHERE at.audit_id = $1
      )`,
     [auditId]
   );

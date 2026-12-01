@@ -61,17 +61,15 @@ export async function createFramework(input: {
   department_id: number | null;
 }): Promise<number> {
   const row = await queryOne<{ id: number }>(
-    `DECLARE @created TABLE (id INT);
-     INSERT INTO frameworks
+    `INSERT INTO frameworks
        (code, name, description, category, domain_id, owner_user_id,
         owner_label, audit_frequency, is_active, activated_by, activated_at,
         sop_id, department_id)
-     OUTPUT INSERTED.id INTO @created
+     OUTPUT INSERTED.id
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
              CASE WHEN $9 = 1 THEN $10 ELSE NULL END,
              CASE WHEN $9 = 1 THEN SYSUTCDATETIME() ELSE NULL END,
-             $11, $12);
-     SELECT id FROM @created`,
+             $11, $12)`,
     [
       input.code,
       input.name,
