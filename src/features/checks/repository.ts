@@ -1,5 +1,5 @@
 import "server-only";
-import { queryAll, queryOne, execute, withTransaction } from "@/lib/db";
+import { queryAll, queryOne, withTransaction } from "@/lib/db";
 import type {
   Check,
   CheckResult,
