@@ -40,14 +40,14 @@ const SCOPE_TYPE_HINT: Record<ScopeType, string> = {
  * Scope Type choice itself — only appear once exactly one is selected;
  * picking more forces a combined Full SOP Audit across all of them.
  *
- * Controls, tests, checklists and questions are never selected by hand —
- * they are derived, and the server re-derives them on submit so this
- * preview can only ever be informational.
+ * The scope determines the available tests and checklists. The server
+ * validates any checklist selection and resolves the questions again on assignment.
  */
 export default function AuditScopePicker({
   policies,
   graph,
   departmentId,
+  initialTemplateId,
 }: {
   policies: Policy[];
   graph: ScopeGraph;
@@ -55,11 +55,13 @@ export default function AuditScopePicker({
    *  department-limited: one SOP can span several departments and each is
    *  audited separately. */
   departmentId: string;
+  initialTemplateId?: number;
 }) {
   const [sopIds, setSopIds] = useState<number[]>([]);
   const [scopeType, setScopeType] = useState<ScopeType>("framework");
   const [domainId, setDomainId] = useState("");
   const [frameworkId, setFrameworkId] = useState("");
+  const [templateIds, setTemplateIds] = useState<number[]>(initialTemplateId ? [initialTemplateId] : []);
 
   const deptNum = Number(departmentId) || null;
   const singleSop = sopIds.length === 1 ? sopIds[0] : null;
@@ -175,20 +177,32 @@ export default function AuditScopePicker({
     const tests = graph.tests.filter(
       (t) => t.control_id != null && controlIds.has(t.control_id)
     );
-    const templateIds = new Set(tests.flatMap((t) => t.template_ids));
-    const questions = new Set(tests.flatMap((t) => t.question_ids)).size;
+    const linkedTemplates = new Set(tests.flatMap((t) => t.questions.map((q) => q.template_id)));
+    const availableChecklists = graph.checklists.filter((c) => linkedTemplates.has(c.id));
+    const selected = availableChecklists.filter((c) => templateIds.includes(c.id));
+    const selectedIds = new Set(selected.map((c) => c.id));
+    const matchingTests = selected.length
+      ? tests.filter((t) => t.questions.some((q) => selectedIds.has(q.template_id)))
+      : tests;
 
     return {
       ready: frameworks.length > 0,
-      controls,
-      tests,
-      checklists: templateIds.size,
-      questions,
+      controls: selected.length
+        ? controls.filter((control) => matchingTests.some((test) => test.control_id === control.id))
+        : controls,
+      tests: matchingTests,
+      checklists: selected.length || availableChecklists.length,
+      availableChecklists,
+      selected: [...selectedIds],
+      questions: selected.length
+        ? selected.reduce((total, c) => total + c.question_count, 0)
+        : new Set(tests.flatMap((t) => t.questions.map((q) => q.id))).size,
     };
   }, [
-    graph, sopIds, deptNum, scopeType, domainId, frameworkId, frameworkMatchesSingle, availableDomains, inDept,
+    graph, sopIds, deptNum, scopeType, domainId, frameworkId, frameworkMatchesSingle, availableDomains, inDept, templateIds,
   ]);
 
+  const unavailableTemplateIds = templateIds.filter((id) => !preview.selected.includes(id));
   const needsDomain = effectiveScopeType === "domain";
   const needsFramework = effectiveScopeType === "framework";
   const blocked = sopIds.length === 0 || !departmentId;
@@ -347,6 +361,34 @@ export default function AuditScopePicker({
               ))}
             </select>
           </div>
+        </div>
+      )}
+
+      {preview.ready && preview.availableChecklists.length > 0 && (
+        <div>
+          <MultiSelect
+            key={preview.availableChecklists.map((c) => c.id).join(",")}
+            name="template_ids"
+            label="Checklists"
+            options={preview.availableChecklists}
+            defaultSelected={preview.selected}
+            onChange={setTemplateIds}
+            placeholder="All checklists in scope"
+          />
+          <p className="mt-1 text-xs text-gray-500">
+            Select specific checklists to include all their active questions, or leave the selection empty to use all questions mapped to this scope.
+          </p>
+        </div>
+      )}
+
+      {preview.ready && unavailableTemplateIds.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          {unavailableTemplateIds.map((id) => <input key={id} type="hidden" name="template_ids" value={id} />)}
+          A selected checklist is outside this scope. Choose a matching scope or clear the unavailable checklist.
+          <button type="button" className="ml-2 font-medium underline"
+            onClick={() => setTemplateIds(preview.selected)}>
+            Clear unavailable selection
+          </button>
         </div>
       )}
 

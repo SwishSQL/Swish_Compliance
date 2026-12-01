@@ -19,6 +19,7 @@ import AuditQuestionRow from "@/features/audits/AuditQuestionRow";
 import AuditAttachments from "@/features/audits/AuditAttachments";
 import { AuditAnswersProvider } from "@/features/audits/AuditAnswersContext";
 import AuditSaveAllBar from "@/features/audits/AuditSaveAllBar";
+import LoadAuditWorksheet from "@/features/audits/LoadAuditWorksheet";
 import AuditSubmitSection from "@/features/audits/AuditSubmitSection";
 import {
   AUDIT_STATUS_LABEL,
@@ -340,15 +341,21 @@ export default async function AuditDetailPage({
           single "Save all" bar (and Submit) can write every answer at
           once, instead of a Save per question. */}
       <AuditAnswersProvider
+        key={`${audit.id}:${uniqueTotal > 0}`}
         auditId={audit.id}
         canEdit={isOpen}
         initial={answerSeed}
       >
       {grouped.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-12 text-center text-gray-400">
-          No tests linked to this audit. Pick tests when creating the audit
-          so the questions appear here.
-        </div>
+        <section className="mb-4 space-y-3 rounded-2xl border border-gray-200 bg-white p-6">
+          <h3 className="font-semibold text-gray-900">No questions loaded for this audit</h3>
+          {isOpen && (
+            <>
+              <p className="text-sm text-gray-600">Preview the questions from this audit’s saved scope before loading them.</p>
+              <LoadAuditWorksheet auditId={audit.id} />
+            </>
+          )}
+        </section>
       ) : (
         <div className="mb-4">
           <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
@@ -434,6 +441,7 @@ export default async function AuditDetailPage({
               AuditSubmitSection. */}
           <AuditSubmitSection
             auditId={audit.id}
+            questionCount={uniqueTotal}
             canCancel={user.permissions.has("audit.cancel")}
             cancelAction={cancelAuditAction}
           />
