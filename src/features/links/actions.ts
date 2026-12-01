@@ -75,7 +75,7 @@ export async function linkChecklistToTestAction(formData: FormData) {
   await execute(
     `INSERT INTO check_checklist_items (check_id, checklist_item_id)
      SELECT $1, i.id FROM checklist_items i
-     WHERE i.template_id = $2
+     WHERE i.template_id = $2 AND i.is_active = 1
        AND NOT EXISTS (SELECT 1 FROM check_checklist_items x
                        WHERE x.check_id = $1 AND x.checklist_item_id = i.id)`,
     [checkId, templateId]

@@ -425,6 +425,19 @@ export async function createSopRevision(
        SELECT $1, department_id FROM sop_departments WHERE sop_id = $2`,
       [newId, sopId]
     );
+    for (const [table, target] of [
+      ["sop_domains", "domain_id"], ["sop_frameworks", "framework_id"], ["sop_tests", "test_id"],
+    ]) {
+      await tx.query(
+        `INSERT INTO ${table} (sop_id, ${target}) SELECT $1, ${target} FROM ${table} WHERE sop_id = $2`,
+        [newId, sopId]
+      );
+    }
+    await tx.query(
+      `INSERT INTO control_links (control_id, entity_type, entity_id, created_by)
+       SELECT control_id, entity_type, $1, $3 FROM control_links WHERE entity_type = 'sop' AND entity_id = $2`,
+      [newId, sopId, userId]
+    );
     return newId;
   });
 }

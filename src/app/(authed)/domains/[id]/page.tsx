@@ -1,8 +1,9 @@
+import { ArchiveLibraryRecord, EditLibraryRecord } from "@/features/library/RecordManagement";
+import LinkedSops from "@/features/sops/LinkedSops";
 import Link from "next/link";
 import { RecordHeader } from "@/features/shell/library";
 import { notFound } from "next/navigation";
 import { requirePermission, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
-import { linkDomainToSopAction, unlinkDomainFromSopAction } from "@/features/sops/linkActions";
 import {
   linkFrameworkToDomainAction,
   linkControlToFrameworkAction,
@@ -27,19 +28,7 @@ export default async function DomainDetailPage({
   if (!domain) notFound();
   const frameworks = await listFrameworksForDomain(id);
 
-  // Cross-references: the same rule the SOP page and audit scoping use —
-  // a SOP belongs to this domain when the domain names it (domains.sop_id,
-  // the link made on the SOP page or below) or it is the SOP's home domain.
-  // `direct` = linked via domains.sop_id, i.e. the link this page can remove.
-  const DOMAIN_SOP_IDS = `SELECT s.id FROM sops s
-     WHERE s.id = (SELECT sop_id FROM domains WHERE id = $1) OR s.home_domain_id = $1`;
-  const sops = await queryAll<{ id: number; code: string | null; title: string; direct: number }>(
-    `SELECT s.id, s.code, s.title,
-            CASE WHEN s.id = (SELECT sop_id FROM domains WHERE id = $1) THEN 1 ELSE 0 END AS direct
-     FROM sops s WHERE s.id IN (${DOMAIN_SOP_IDS})
-     ORDER BY CASE WHEN s.code IS NULL THEN 1 ELSE 0 END, s.code, s.title`,
-    [id]
-  );
+  const DOMAIN_SOP_IDS = `SELECT sop_id FROM sop_domain_membership WHERE domain_id = $1`;
   const departments = await queryAll<{ id: number; name: string }>(
     `SELECT DISTINCT d.id, d.name
      FROM sops s JOIN departments d ON d.id = s.department_id
@@ -48,22 +37,12 @@ export default async function DomainDetailPage({
     [id]
   );
 
-  // Link buttons (editors only). A domain names at most one SOP, so the SOP
-  // picker only shows while it has none.
   const canLink = canEditSops(user);
-  const hasDirectSop = sops.some((s) => s.direct === 1);
-  type SopOpt = { id: number; code: string | null; title: string };
   type FwOpt = { id: number; name: string; domain_name: string | null };
   type CtrlOpt = { id: number; code: string | null; name: string; framework_name: string | null };
-  const [linkableSops, linkableFrameworks, linkableControls]: [SopOpt[], FwOpt[], CtrlOpt[]] =
+  const [linkableFrameworks, linkableControls]: [FwOpt[], CtrlOpt[]] =
     canLink
       ? await Promise.all([
-          hasDirectSop
-            ? Promise.resolve([] as SopOpt[])
-            : queryAll<SopOpt>(
-                `SELECT id, code, title FROM sops WHERE status <> 'archived'
-                 ORDER BY CASE WHEN code IS NULL THEN 1 ELSE 0 END, code, title`
-              ),
           queryAll<FwOpt>(
             `SELECT f.id, f.name, d.name AS domain_name
              FROM frameworks f LEFT JOIN domains d ON d.id = f.domain_id
@@ -80,7 +59,7 @@ export default async function DomainDetailPage({
             [id]
           ),
         ])
-      : [[], [], []];
+      : [[], []];
 
   return (
     <Workspace
@@ -149,28 +128,16 @@ export default async function DomainDetailPage({
         </details>
       )}
 
-      {canLink && (
+      {canDeleteOrArchive(user) && <div className="mb-3 flex justify-end"><ArchiveLibraryRecord kind="domain" id={domain.id} active={domain.is_active} /></div>}
+      {canLink && <EditLibraryRecord kind="domain" record={domain} />}
+      <LinkedSops kind="domain" id={domain.id} active={domain.is_active} user={user} />
+      {canLink && (linkableFrameworks.length > 0 || linkableControls.length > 0) && (
         <details open className="group bg-white rounded-2xl border-2 border-brand-200 shadow-sm mb-4">
           <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
             <span className="transition-transform group-open:rotate-90 text-gray-400">▶</span>
-            🔗 Link a SOP, framework or control to this domain
+            Link a framework or control to this domain
           </summary>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 px-4 pb-4 pt-3 border-t border-gray-100">
-            {linkableSops.length > 0 && (
-              <form action={linkDomainToSopAction} className="flex items-end gap-2">
-                <input type="hidden" name="target_id" value={domain.id} />
-                <div className="flex-1 min-w-0">
-                  <label className="block text-xs font-medium text-gray-600 mb-1.5">Link SOP</label>
-                  <select name="sop_id" required defaultValue="" className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white">
-                    <option value="" disabled>Choose a SOP…</option>
-                    {linkableSops.map((s) => (
-                      <option key={s.id} value={s.id}>{s.code ? `${s.code} — ` : ""}{s.title}</option>
-                    ))}
-                  </select>
-                </div>
-                <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white px-3 py-2 rounded-lg text-sm">Link</button>
-              </form>
-            )}
             {linkableFrameworks.length > 0 && (
               <form action={linkFrameworkToDomainAction} className="flex items-end gap-2">
                 <input type="hidden" name="domain_id" value={domain.id} />
@@ -298,31 +265,8 @@ export default async function DomainDetailPage({
         </table>
       </div>
 
-      {/* Cross-reference panels — SOPs + Departments in this domain */}
+      {/* Cross-reference panel — Departments in this domain */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
-        <details className="group bg-white rounded-xl border border-gray-200 shadow-sm">
-          <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
-            <span className="transition-transform group-open:rotate-90 text-gray-400">▶</span>
-            SOPs ({sops.length})
-          </summary>
-          <ul className="border-t border-gray-100 divide-y divide-gray-100">
-            {sops.length === 0 && <li className="px-4 py-3 text-xs text-gray-400">No linked SOPs.</li>}
-            {sops.map((s) => (
-              <li key={s.id} className="px-4 py-2 text-sm flex items-center justify-between gap-3">
-                <Link href={`/sops/${s.id}`} className="text-brand-700 hover:underline">
-                  {s.title}
-                </Link>
-                {canLink && s.direct === 1 && (
-                  <form action={unlinkDomainFromSopAction}>
-                    <input type="hidden" name="sop_id" value={s.id} />
-                    <input type="hidden" name="target_id" value={domain.id} />
-                    <button type="submit" className="text-xs text-red-600 hover:underline">Unlink</button>
-                  </form>
-                )}
-              </li>
-            ))}
-          </ul>
-        </details>
         <details className="group bg-white rounded-xl border border-gray-200 shadow-sm">
           <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
             <span className="transition-transform group-open:rotate-90 text-gray-400">▶</span>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useTransition } from "react";
+import { useState, useTransition } from "react";
 import { deleteItemAction } from "./actions";
 
 /**
@@ -19,6 +19,7 @@ export default function DeleteItemButton({
   question: string;
 }) {
   const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -32,7 +33,9 @@ export default function DeleteItemButton({
     fd.append("id", String(itemId));
     fd.append("template_id", String(templateId));
     startTransition(async () => {
-      await deleteItemAction(fd);
+      setError(null);
+      const result = await deleteItemAction(fd);
+      setError(result.error);
     });
   }
 
@@ -43,8 +46,9 @@ export default function DeleteItemButton({
         disabled={pending}
         className="text-xs text-red-600 hover:text-red-800 hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        {pending ? "Removing…" : "Remove"}
+        {pending ? "Deleting…" : "Delete"}
       </button>
+      {error && <p role="alert" className="text-red-700">{error}</p>}
     </form>
   );
 }

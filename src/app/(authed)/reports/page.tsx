@@ -303,10 +303,9 @@ export default async function ReportsPage({
          AND (a.template_id = t.id
               OR EXISTS (
                 SELECT 1
-                FROM audit_tests at
-                JOIN check_checklist_items cci ON cci.check_id = at.check_id
-                JOIN checklist_items i ON i.id = cci.checklist_item_id
-                WHERE at.audit_id = a.id AND i.template_id = t.id))
+                FROM audit_question_scope q
+                JOIN checklist_items i ON i.id = q.checklist_item_id
+                WHERE q.audit_id = a.id AND i.template_id = t.id))
      ) u
      WHERE u.audit_count > 0
      ORDER BY u.audit_count DESC, t.name ASC`

@@ -1,3 +1,5 @@
+import { ArchiveLibraryRecord } from "@/features/library/RecordManagement";
+import LinkedSops from "@/features/sops/LinkedSops";
 import Link from "next/link";
 import { RecordHeader } from "@/features/shell/library";
 import LinkedRisksPanel from "@/features/risks/LinkedRisksPanel";
@@ -117,14 +119,6 @@ export default async function ControlDetailPage({
       listOrgUnitOptions(),
     ]);
 
-  const sops = canEdit
-    ? await queryAll<{ id: number; title: string }>(
-        `SELECT TOP (50) id, title FROM sops WHERE id NOT IN (
-           SELECT entity_id FROM control_links WHERE control_id = $1 AND entity_type = 'sop'
-         ) ORDER BY title`,
-        [id]
-      )
-    : [];
   const checks = canEdit
     ? await queryAll<{ id: number; name: string }>(
         `SELECT TOP (50) id, name FROM checks WHERE id NOT IN (
@@ -148,7 +142,6 @@ export default async function ControlDetailPage({
     : [];
 
   const linksByType = {
-    sop: links.filter((l) => l.entity_type === "sop"),
     check: links.filter((l) => l.entity_type === "check"),
     audit: links.filter((l) => l.entity_type === "audit"),
     capa: links.filter((l) => l.entity_type === "capa"),
@@ -474,9 +467,10 @@ export default async function ControlDetailPage({
         </div>
       )}
 
+      {canDeleteOrArchive(user) && <div className="mb-3 flex justify-end"><ArchiveLibraryRecord kind="control" id={ctrl.id} active={ctrl.is_active} /></div>}
+      <LinkedSops kind="control" id={ctrl.id} active={ctrl.is_active} user={user} />
       {/* Linked things */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
-        <LinkPanel title="SOPs" type="sop" links={linksByType.sop} controlId={ctrl.id} canEdit={canEdit} />
         <LinkPanel title="Checks (Tests)" type="check" links={linksByType.check} controlId={ctrl.id} canEdit={canEdit} />
         <LinkPanel title="Audits" type="audit" links={linksByType.audit} controlId={ctrl.id} canEdit={false} />
         <LinkPanel title="Corrective Actions" type="capa" links={linksByType.capa} controlId={ctrl.id} canEdit={false} />
@@ -491,19 +485,6 @@ export default async function ControlDetailPage({
             🔗 Link new records
           </summary>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 px-4 pb-4 pt-1 border-t border-gray-100">
-            {sops.length > 0 && (
-              <form action={linkControlAction} className="flex items-end gap-2">
-                <input type="hidden" name="control_id" value={ctrl.id} />
-                <input type="hidden" name="entity_type" value="sop" />
-                <div className="flex-1">
-                  <label className="block text-xs font-medium text-gray-600 mb-1.5">Add SOP</label>
-                  <select name="entity_id" className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm">
-                    {sops.map((s) => (<option key={s.id} value={s.id}>{s.title}</option>))}
-                  </select>
-                </div>
-                <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white px-3 py-2 rounded-lg text-sm">Link</button>
-              </form>
-            )}
             {checks.length > 0 && (
               <form action={linkControlAction} className="flex items-end gap-2">
                 <input type="hidden" name="control_id" value={ctrl.id} />

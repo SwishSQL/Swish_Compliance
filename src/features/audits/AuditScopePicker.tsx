@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import MultiSelect from "@/features/admin/users/MultiSelect";
 import type {
   ScopeGraph,
@@ -79,11 +79,11 @@ export default function AuditScopePicker({
     }
     return m;
   }, [graph.sopDepartments]);
-  const inDept = (own: number | null, sop: number | null): boolean => {
+  const inDept = useCallback((own: number | null, sop: number | null): boolean => {
     if (!deptNum) return false;
     if (own != null) return own === deptNum;
     return sop != null && (sopDepts.get(sop)?.has(deptNum) ?? false);
-  };
+  }, [deptNum, sopDepts]);
 
   // Only offer policies that actually have auditable content for this
   // department. Deliberately NOT filtered on sops.department_id: a SOP is
@@ -93,52 +93,29 @@ export default function AuditScopePicker({
   const availablePolicies = useMemo(() => {
     if (!deptNum) return [];
     const sopIdsWithContent = new Set(
-      graph.domains
-        .filter((d) => d.sop_id != null && inDept(d.department_id, d.sop_id))
-        .map((d) => d.sop_id as number)
+      [...graph.domains, ...graph.frameworks].flatMap((record) =>
+        record.sop_ids.filter((sop) => inDept(record.department_id, sop))
+      )
     );
-    for (const f of graph.frameworks) {
-      if (f.sop_id != null && inDept(f.department_id, f.sop_id)) {
-        sopIdsWithContent.add(f.sop_id);
-      }
-    }
     // A SOP that itself applies to the department is always offered, even
     // before any of its content is tagged — otherwise it just looks missing.
     return policies.filter(
       (p) => sopIdsWithContent.has(p.id) || (sopDepts.get(p.id)?.has(deptNum) ?? false)
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [policies, graph.domains, graph.frameworks, deptNum, sopDepts]);
+  }, [policies, graph.domains, graph.frameworks, deptNum, sopDepts, inDept]);
 
   // Domains belonging to the single selected SOP *and* the audited
   // department. Only meaningful in the single-SOP case.
   const availableDomains = useMemo(() => {
     if (!singleSop || !deptNum) return [];
     return graph.domains.filter(
-      (d) => d.sop_id === singleSop && inDept(d.department_id, d.sop_id)
+      (d) => d.sop_ids.includes(singleSop) && inDept(d.department_id, singleSop)
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph.domains, singleSop, deptNum, sopDepts]);
+  }, [graph.domains, singleSop, deptNum, inDept]);
 
-  // A framework qualifies through its own SOP/department, or inherits them
-  // from its parent domain — mirrors the COALESCE in resolveScope().
-  const domainById = useMemo(
-    () => new Map(graph.domains.map((d) => [d.id, d])),
-    [graph.domains]
-  );
-  const sopOf = (f: ScopeGraphFramework): number | null => {
-    const parent = f.domain_id != null ? domainById.get(f.domain_id) : undefined;
-    return f.sop_id ?? parent?.sop_id ?? null;
-  };
-  const deptOf = (f: ScopeGraphFramework): number | null => {
-    const parent = f.domain_id != null ? domainById.get(f.domain_id) : undefined;
-    return f.department_id ?? parent?.department_id ?? null;
-  };
-
-  const frameworkMatchesSingle = useMemo(() => {
-    return (f: ScopeGraphFramework) => sopOf(f) === singleSop && inDept(deptOf(f), sopOf(f));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [domainById, singleSop, deptNum, sopDepts]);
+  const frameworkMatchesSingle = useCallback((f: ScopeGraphFramework): boolean =>
+    singleSop !== null && f.sop_ids.includes(singleSop) && inDept(f.department_id, singleSop),
+    [inDept, singleSop]);
 
   const availableFrameworks = useMemo(() => {
     if (!singleSop || !deptNum) return [];
@@ -173,17 +150,17 @@ export default function AuditScopePicker({
     } else if (sopIds.length > 1) {
       // Full SOP Audit across every selected SOP, unioned.
       const sopSet = new Set(sopIds);
-      frameworks = graph.frameworks.filter(
-        (f) => sopOf(f) != null && sopSet.has(sopOf(f)!) && inDept(deptOf(f), sopOf(f))
+      frameworks = graph.frameworks.filter((f) =>
+        f.sop_ids.some((sop) => sopSet.has(sop) && inDept(f.department_id, sop))
       );
     } else if (scopeType === "framework") {
       frameworks = frameworkId
-        ? graph.frameworks.filter((f) => String(f.id) === frameworkId)
+        ? graph.frameworks.filter((f) => String(f.id) === frameworkId && frameworkMatchesSingle(f))
         : [];
     } else if (scopeType === "domain") {
       frameworks = domainId
         ? graph.frameworks.filter(
-            (f) => String(f.domain_id) === domainId && frameworkMatchesSingle(f)
+            (f) => String(f.domain_id) === domainId && availableDomains.some((d) => String(d.id) === domainId)
           )
         : [];
     } else {
@@ -199,7 +176,7 @@ export default function AuditScopePicker({
       (t) => t.control_id != null && controlIds.has(t.control_id)
     );
     const templateIds = new Set(tests.flatMap((t) => t.template_ids));
-    const questions = tests.reduce((sum, t) => sum + t.question_count, 0);
+    const questions = new Set(tests.flatMap((t) => t.question_ids)).size;
 
     return {
       ready: frameworks.length > 0,
@@ -208,9 +185,8 @@ export default function AuditScopePicker({
       checklists: templateIds.size,
       questions,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    graph, sopIds, deptNum, scopeType, domainId, frameworkId, frameworkMatchesSingle,
+    graph, sopIds, deptNum, scopeType, domainId, frameworkId, frameworkMatchesSingle, availableDomains, inDept,
   ]);
 
   const needsDomain = effectiveScopeType === "domain";

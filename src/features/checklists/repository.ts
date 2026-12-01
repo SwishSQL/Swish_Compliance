@@ -11,7 +11,7 @@ const TPL_SELECT = `
   t.id, t.code, t.name, t.description, t.category, t.is_active,
   t.created_by, u.display_name AS created_by_name,
   t.created_at, t.updated_at,
-  (SELECT COUNT(*) FROM checklist_items i WHERE i.template_id = t.id) AS item_count
+  (SELECT COUNT(*) FROM checklist_items i WHERE i.template_id = t.id AND i.is_active = 1) AS item_count
 FROM checklist_templates t
 LEFT JOIN users u ON u.id = t.created_by
 `;
@@ -34,10 +34,15 @@ export async function getTemplate(id: number): Promise<ChecklistTemplate | undef
   return queryOne<ChecklistTemplate>(`SELECT ${TPL_SELECT} WHERE t.id = $1`, [id]);
 }
 
-export async function listTemplateItems(templateId: number): Promise<ChecklistItem[]> {
-  return queryAll<ChecklistItem>(
-    `SELECT id, template_id, sort_order, question, guidance, weight, is_critical
-     FROM checklist_items
+export async function listTemplateItems(templateId: number): Promise<(ChecklistItem & { is_active: boolean; has_history: boolean })[]> {
+  return queryAll<ChecklistItem & { is_active: boolean; has_history: boolean }>(
+    `SELECT id, template_id, sort_order, question, guidance, weight, is_critical, is_active,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM audit_question_scope q WHERE q.checklist_item_id = i.id)
+      OR EXISTS (SELECT 1 FROM audit_responses r WHERE r.item_id = i.id)
+      OR EXISTS (SELECT 1 FROM checklist_item_answers a WHERE a.item_id = i.id)
+      OR EXISTS (SELECT 1 FROM corrective_actions c WHERE c.source_item_id = i.id)
+      THEN 1 ELSE 0 END AS BIT) AS has_history
+     FROM checklist_items i
      WHERE template_id = $1
      ORDER BY sort_order ASC, id ASC`,
     [templateId]
@@ -49,6 +54,9 @@ export type QuestionRow = {
   code: string | null;
   section: string | null;
   question: string;
+  guidance: string | null;
+  is_active: boolean;
+  has_history: boolean;
   weight: number;
   is_critical: boolean;
   template_id: number;
@@ -87,7 +95,12 @@ export async function listAllQuestions(filters: {
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   return queryAll<QuestionRow>(
     `SELECT TOP (3000)
-       i.id, i.code, i.section, i.question, i.weight, i.is_critical,
+       i.id, i.code, i.section, i.question, i.weight, i.is_critical, i.guidance, i.is_active,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM audit_question_scope q WHERE q.checklist_item_id = i.id)
+      OR EXISTS (SELECT 1 FROM audit_responses r WHERE r.item_id = i.id)
+      OR EXISTS (SELECT 1 FROM checklist_item_answers a WHERE a.item_id = i.id)
+      OR EXISTS (SELECT 1 FROM corrective_actions c WHERE c.source_item_id = i.id)
+      THEN 1 ELSE 0 END AS BIT) AS has_history,
        i.template_id, t.code AS template_code, t.name AS template_name,
        COALESCE(
          '[' + (SELECT STRING_AGG(CAST(x.control_id AS NVARCHAR(MAX)), ',')
@@ -123,23 +136,6 @@ export async function createTemplate(input: {
   return row!.id;
 }
 
-export async function updateTemplate(id: number, input: {
-  name?: string;
-  description?: string | null;
-  category?: string | null;
-  is_active?: boolean;
-}): Promise<void> {
-  await execute(
-    `UPDATE checklist_templates SET
-       name        = COALESCE($2, name),
-       description = $3,
-       category    = $4,
-       is_active   = COALESCE(CAST($5 AS BIT), is_active)
-     WHERE id = $1`,
-    [id, input.name ?? null, input.description ?? null, input.category ?? null, input.is_active ?? null]
-  );
-}
-
 export async function addItem(input: {
   template_id: number;
   question: string;
@@ -162,15 +158,6 @@ export async function addItem(input: {
   return inserted!.id;
 }
 
-export async function deleteItem(id: number): Promise<void> {
-  await execute(`DELETE FROM checklist_items WHERE id = $1`, [id]);
-}
-
-/**
- * One row per item in the template — the most recent answer, or no row
- * at all if the item has never been answered (ROW_NUMBER per item, newest
- * first, served by the index on (item_id, answered_at DESC)).
- */
 export async function listLatestAnswersForTemplate(
   templateId: number
 ): Promise<ChecklistItemLatestAnswer[]> {

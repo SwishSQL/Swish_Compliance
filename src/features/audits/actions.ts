@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth/guard";
 import { departmentManagerIds } from "@/lib/auth/people";
-import { execute } from "@/lib/db";
+import { execute, withTransaction } from "@/lib/db";
 import {
   createAudit,
   insertAuditSops,
@@ -251,76 +251,76 @@ export async function createAuditAction(formData: FormData) {
       ? scope.frameworkIds[0]
       : null;
 
-  const id = await createAudit({
-    template_id: parsed.template_id ?? null,
-    brand_id: parsed.brand_id,
-    department_id: parsed.department_id,
-    location: parsed.location,
-    audit_date: parsed.audit_date,
-    // policy_id stays the first selected SOP for backward compat — the
-    // full list lives in audit_sops (migration 055), written just below.
-    policy_id: sopIds[0],
-    framework_id: frameworkId,
-    domain_id: parsed.domain_id,
-    // control_id stays single-valued for backwards compatibility: it only
-    // means something when the scope resolved to exactly one control.
-    control_id: scope.controls.length === 1 ? scope.controls[0].id : null,
-    start_at: parsed.start_at,
-    end_at: parsed.end_at,
-    assigned_to: parsed.assigned_to,
-    auditor_id: user.id,
-    scope_type: scopeType,
-    // A typed-in name overrides picking a system user as the auditee.
-    auditee_id: parsed.auditee_custom_name ? null : parsed.auditee_id,
-    auditee_custom_name: parsed.auditee_custom_name,
-    reviewer_id: parsed.reviewer_id,
-    objective: parsed.objective,
-    notes: parsed.notes,
-  });
-
-  // Every SOP this audit covers (migration 055) — policy_id above is just
-  // the first of these.
-  await insertAuditSops(id, sopIds);
-
-  // Populate the audit_tests junction — this is what the audit detail page
-  // reads to build the question list. Bulk-insert from one JSON list (not
-  // one parameter per test — SQL Server caps a request at 2,100) so we
-  // don't fire N round-trips on the happy path.
   const testIds = scope.tests.map((t) => t.id);
-  await execute(
-    `INSERT INTO audit_tests (audit_id, check_id)
-     SELECT DISTINCT $1, CAST(j.value AS INT) FROM OPENJSON($2) j
-     WHERE NOT EXISTS (
-       SELECT 1 FROM audit_tests x
-       WHERE x.audit_id = $1 AND x.check_id = CAST(j.value AS INT)
-     )`,
-    [id, JSON.stringify(testIds)]
-  );
+  const id = await withTransaction(async (client) => {
+    const auditId = await createAudit(client, {
+      template_id: parsed.template_id ?? null,
+      brand_id: parsed.brand_id,
+      department_id: parsed.department_id,
+      location: parsed.location,
+      audit_date: parsed.audit_date,
+      // policy_id stays the first selected SOP for backward compat — the
+      // full list lives in audit_sops (migration 055), written just below.
+      policy_id: sopIds[0],
+      framework_id: frameworkId,
+      domain_id: parsed.domain_id,
+      // control_id stays single-valued for backwards compatibility: it only
+      // means something when the scope resolved to exactly one control.
+      control_id: scope.controls.length === 1 ? scope.controls[0].id : null,
+      start_at: parsed.start_at,
+      end_at: parsed.end_at,
+      assigned_to: parsed.assigned_to,
+      auditor_id: user.id,
+      scope_type: scopeType,
+      // A typed-in name overrides picking a system user as the auditee.
+      auditee_id: parsed.auditee_custom_name ? null : parsed.auditee_id,
+      auditee_custom_name: parsed.auditee_custom_name,
+      reviewer_id: parsed.reviewer_id,
+      objective: parsed.objective,
+      notes: parsed.notes,
+    });
 
-  await execute(
-    `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
-     VALUES ($1, $2, 'create', 'audit', $3, $4)`,
-    [
-      user.id,
-      user.email,
-      id,
-      JSON.stringify({
-        sop_ids: sopIds,
-        scope_type: scopeType,
-        domain_id: parsed.domain_id ?? null,
-        framework_id: frameworkId,
-        framework_count: scope.frameworkIds.length,
-        control_count: scope.controls.length,
-        test_count: testIds.length,
-        question_count: scope.questionCount,
-        start_at: parsed.start_at ?? null,
-        end_at: parsed.end_at ?? null,
-        assigned_to: parsed.assigned_to,
-        auditee_id: parsed.auditee_id ?? null,
-        reviewer_id: parsed.reviewer_id ?? null,
-      }),
-    ]
-  );
+    // Every SOP this audit covers (migration 055) — policy_id above is just
+    // the first of these.
+    await insertAuditSops(client, auditId, sopIds);
+
+    // Inserting tests also captures their active questions in the same transaction.
+    await client.query(
+      `INSERT INTO audit_tests (audit_id, check_id)
+       SELECT DISTINCT $1, CAST(j.value AS INT) FROM OPENJSON($2) j
+       WHERE NOT EXISTS (
+         SELECT 1 FROM audit_tests x
+         WHERE x.audit_id = $1 AND x.check_id = CAST(j.value AS INT)
+       )`,
+      [auditId, JSON.stringify(testIds)]
+    );
+
+    await client.query(
+      `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
+       VALUES ($1, $2, 'create', 'audit', $3, $4)`,
+      [
+        user.id,
+        user.email,
+        auditId,
+        JSON.stringify({
+          sop_ids: sopIds,
+          scope_type: scopeType,
+          domain_id: parsed.domain_id ?? null,
+          framework_id: frameworkId,
+          framework_count: scope.frameworkIds.length,
+          control_count: scope.controls.length,
+          test_count: testIds.length,
+          question_count: scope.questionCount,
+          start_at: parsed.start_at ?? null,
+          end_at: parsed.end_at ?? null,
+          assigned_to: parsed.assigned_to,
+          auditee_id: parsed.auditee_id ?? null,
+          reviewer_id: parsed.reviewer_id ?? null,
+        }),
+      ]
+    );
+    return auditId;
+  });
 
   // Tell the audited department's manager(s) and the auditee that their
   // department has an audit (docs/RBAC.md §6).
