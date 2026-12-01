@@ -17,12 +17,10 @@ import { FINDING_THRESHOLD_PERCENT } from "./types";
  */
 export default function AuditSubmitSection({
   auditId,
-  questionCount,
   canCancel,
   cancelAction,
 }: {
   auditId: number;
-  questionCount: number;
   canCancel: boolean;
   cancelAction: (formData: FormData) => void | Promise<void>;
 }) {
@@ -38,11 +36,9 @@ export default function AuditSubmitSection({
 
   const unsaved = dirtyIds.length;
   const busy = saving || submitting;
-  const noQuestions = questionCount === 0;
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (noQuestions) return;
     setError(null);
     startSubmit(async () => {
       const flushed = await saveAll();
@@ -57,8 +53,7 @@ export default function AuditSubmitSection({
       fd.append("id", String(auditId));
       fd.append("summary", summary);
       try {
-        const result = await submitAuditAction(fd);
-        if (result?.error) setError(result.error);
+        await submitAuditAction(fd);
       } catch (err) {
         // redirect()/notFound() throw control-flow errors Next.js handles
         // itself — only surface real failures.
@@ -107,9 +102,6 @@ export default function AuditSubmitSection({
         </div>
       </div>
 
-      {noQuestions && (
-        <p className="text-sm text-amber-800">Load the checklist questions before submitting this audit.</p>
-      )}
       {unsaved > 0 && (
         <p className="text-xs text-amber-800">
           {unsaved} unsaved answer{unsaved === 1 ? "" : "s"} will be saved
@@ -126,7 +118,7 @@ export default function AuditSubmitSection({
       <div className="flex gap-3">
         <button
           type="submit"
-          disabled={busy || noQuestions}
+          disabled={busy}
           className="bg-brand-700 hover:bg-brand-800 disabled:bg-gray-300 text-white px-5 py-2.5 rounded-lg text-sm font-medium"
         >
           {submitting ? "Submitting…" : "Submit audit"}

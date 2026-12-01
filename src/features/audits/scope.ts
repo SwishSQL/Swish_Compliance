@@ -54,7 +54,10 @@ export type ScopeGraphTest = {
   code: string | null;
   name: string;
   control_id: number | null;
-  questions: { id: number; template_id: number }[];
+  /** Distinct checklist templates this test pulls questions from. */
+  template_ids: number[];
+  /** How many checklist questions this test contributes. */
+  question_ids: number[];
 };
 
 export type ScopeGraph = {
@@ -62,7 +65,6 @@ export type ScopeGraph = {
   frameworks: ScopeGraphFramework[];
   controls: ScopeGraphControl[];
   tests: ScopeGraphTest[];
-  checklists: { id: number; name: string; question_count: number }[];
   /** Every department each SOP applies to. A domain/framework that has no
    *  department of its own is auditable under any of its SOP's. */
   sopDepartments: { sop_id: number; department_id: number }[];
@@ -89,7 +91,7 @@ function inDepartmentSql(ownDept: string, sop: string, param: string): string {
  * change.
  */
 export async function loadScopeGraph(): Promise<ScopeGraph> {
-  const [domains, frameworks, controls, tests, checklists, sopDepartments] = await Promise.all([
+  const [domains, frameworks, controls, tests, sopDepartments] = await Promise.all([
     queryAll<ScopeGraphDomain>(
       `SELECT d.id, d.code, d.name, d.department_id,
               COALESCE((SELECT '[' + STRING_AGG(CAST(sop_id AS NVARCHAR(MAX)), ',') + ']'
@@ -112,16 +114,24 @@ export async function loadScopeGraph(): Promise<ScopeGraph> {
     ),
     queryAll<ScopeGraphTest>(
       `SELECT TOP (3000) ch.id, ch.code, ch.name, ch.control_id,
-              COALESCE((SELECT q.checklist_item_id AS id, q.template_id FROM audit_test_questions q
-                        WHERE q.check_id = ch.id FOR JSON PATH), N'[]') AS questions__json
+              COALESCE(
+                '[' + (SELECT STRING_AGG(CAST(x.template_id AS NVARCHAR(MAX)), ',')
+                              WITHIN GROUP (ORDER BY x.template_id)
+                         FROM (SELECT DISTINCT i.template_id
+                                 FROM check_checklist_items cci
+                                 JOIN checklist_items i ON i.id = cci.checklist_item_id AND i.is_active = 1
+                                 JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
+                                WHERE cci.check_id = ch.id) x) + ']',
+                '[]'
+              ) AS template_ids__json,
+              COALESCE((SELECT '[' + STRING_AGG(CAST(i.id AS NVARCHAR(MAX)), ',') + ']'
+                 FROM check_checklist_items cci
+                 JOIN checklist_items i ON i.id = cci.checklist_item_id AND i.is_active = 1
+                 JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
+                WHERE cci.check_id = ch.id), '[]') AS question_ids__json
        FROM checks ch
        WHERE ch.is_active = 1
        ORDER BY CASE WHEN ch.code IS NULL THEN 1 ELSE 0 END, ch.code, ch.name`
-    ),
-    queryAll<ScopeGraph["checklists"][number]>(
-      `SELECT t.id, t.name, (SELECT COUNT(*) FROM checklist_items i
-                             WHERE i.template_id = t.id AND i.is_active = 1) AS question_count
-       FROM checklist_templates t WHERE t.is_active = 1 ORDER BY t.name, t.id`
     ),
     queryAll<{ sop_id: number; department_id: number }>(
       `SELECT sop_id, department_id FROM sop_departments
@@ -129,7 +139,7 @@ export async function loadScopeGraph(): Promise<ScopeGraph> {
        SELECT id, department_id FROM sops WHERE department_id IS NOT NULL`
     ),
   ]);
-  return { domains, frameworks, controls, tests, checklists, sopDepartments };
+  return { domains, frameworks, controls, tests, sopDepartments };
 }
 
 export type ResolveScopeInput = {
@@ -140,7 +150,6 @@ export type ResolveScopeInput = {
   scopeType: ScopeType;
   domainId?: number | null;
   frameworkId?: number | null;
-  templateIds?: number[];
 };
 
 export type ResolvedScope = {
@@ -169,7 +178,7 @@ export type ResolvedScope = {
 export async function resolveScope(
   input: ResolveScopeInput
 ): Promise<ResolvedScope> {
-  const { sopIds, departmentId, scopeType, templateIds = [] } = input;
+  const { sopIds, departmentId, scopeType } = input;
 
   if (sopIds.length === 0) {
     throw new Error("Pick at least one Policy / SOP.");
@@ -277,16 +286,11 @@ export async function resolveScope(
     id: number;
     code: string | null;
     name: string;
-    control_id: number;
   }>(
-    `SELECT ch.id, ch.code, ch.name, ch.control_id FROM checks ch
-     WHERE ch.is_active = 1 AND ch.control_id = ANY($1::int[])
-       AND ($3 = 0 OR EXISTS (
-         SELECT 1 FROM audit_test_questions q
-         WHERE q.check_id = ch.id AND q.template_id = ANY($2::int[])
-       ))
-     ORDER BY CASE WHEN ch.code IS NULL THEN 1 ELSE 0 END, ch.code, ch.name`,
-    [controlIds, templateIds, templateIds.length]
+    `SELECT id, code, name FROM checks
+     WHERE is_active = 1 AND control_id = ANY($1::int[])
+     ORDER BY CASE WHEN code IS NULL THEN 1 ELSE 0 END, code, name`,
+    [controlIds]
   );
   if (tests.length === 0) {
     return { frameworkIds, controls, tests: [], templateIds: [], questionCount: 0 };
@@ -294,27 +298,20 @@ export async function resolveScope(
 
   const testIds = tests.map((t) => t.id);
   const items = await queryAll<{ template_id: number; question_count: number }>(
-    `SELECT q.template_id, COUNT(DISTINCT q.checklist_item_id) AS question_count
-     FROM audit_test_questions q
-     WHERE q.check_id = ANY($1::int[])
-     GROUP BY q.template_id`,
+    `SELECT i.template_id, COUNT(DISTINCT i.id) AS question_count
+     FROM check_checklist_items cci
+     JOIN checklist_items i ON i.id = cci.checklist_item_id AND i.is_active = 1
+     JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
+     WHERE cci.check_id = ANY($1::int[])
+     GROUP BY i.template_id`,
     [testIds]
   );
 
-  const chosen = templateIds.length
-    ? await queryAll<{ template_id: number; question_count: number }>(
-        `SELECT i.template_id, COUNT(*) AS question_count FROM checklist_items i
-         JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
-         WHERE i.template_id = ANY($1::int[]) AND i.is_active = 1 GROUP BY i.template_id`, [templateIds]
-      )
-    : null;
   return {
     frameworkIds,
-    controls: templateIds.length
-      ? controls.filter((control) => tests.some((test) => test.control_id === control.id))
-      : controls,
+    controls,
     tests,
-    templateIds: items.map((i) => i.template_id).filter((id) => !templateIds.length || templateIds.includes(id)),
-    questionCount: (chosen ?? items).reduce((sum, i) => sum + i.question_count, 0),
+    templateIds: items.map((i) => i.template_id),
+    questionCount: items.reduce((sum, i) => sum + i.question_count, 0),
   };
 }

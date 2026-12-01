@@ -69,35 +69,3 @@ test("test metadata can be edited without updating audit scope or results", () =
   assert.match(action, /UPDATE \$\{table\} SET name = \$2, description = \$3 WHERE id = \$1/);
   assert.doesNotMatch(action, /audit_responses|audit_question_scope|audit_tests|check_results/);
 });
-
-test("audit questions include the legacy whole-checklist links available at assignment", () => {
-  const sql = splitBatches(read("sql/012_load_audit_checklist_questions.sql"));
-  const questions = sql.find((statement) => statement.includes("CREATE OR ALTER VIEW dbo.audit_test_questions"));
-  assert.match(questions, /FROM dbo\.check_checklist_items/);
-  assert.match(questions, /t\.id = ch\.checklist_template_id AND t\.is_active = 1/);
-  assert.match(questions, /i\.template_id = t\.id AND i\.is_active = 1/);
-  const scope = read("src/features/audits/scope.ts");
-  assert.match(scope, /COUNT\(DISTINCT q\.checklist_item_id\)/);
-  assert.match(scope, /FROM audit_test_questions q/);
-});
-
-test("assigned checklists are frozen at creation, with all active questions and no duplicates in scoring", () => {
-  const actions = read("src/features/audits/actions.ts");
-  const create = actions.split("export async function createAuditAction")[1].split("export async function ")[0];
-  assert.ok(create.indexOf("INSERT INTO audit_selected_checklists") < create.indexOf("await captureAuditWorksheet"));
-  assert.match(create, /if \(!questionCount\) redirect/);
-  const repository = read("src/features/audits/repository.ts");
-  assert.match(repository, /captureAuditWorksheet[\s\S]*INSERT INTO audit_question_scope[\s\S]*audit_selected_checklists[\s\S]*COUNT\(DISTINCT checklist_item_id\)/);
-  assert.match(repository, /FROM checklist_items i[\s\S]*LEFT JOIN audit_responses r[\s\S]*WHERE i\.id IN \(\s*SELECT q\.checklist_item_id FROM audit_question_scope/);
-});
-
-test("the worksheet backfill only touches empty open audits and empty audits cannot be submitted", () => {
-  const sql = read("sql/012_load_audit_checklist_questions.sql");
-  const backfill = sql.split("CREATE OR ALTER PROCEDURE dbo.backfill_open_audit_worksheets")[1].split("\nGO")[0];
-  assert.match(backfill, /a\.status = N'in_progress'/);
-  assert.match(backfill, /NOT EXISTS \(SELECT 1 FROM dbo\.audit_question_scope q WHERE q\.audit_id = a\.id\)/);
-  assert.match(backfill, /NOT EXISTS \(SELECT 1 FROM dbo\.audit_responses r WHERE r\.audit_id = a\.id\)/);
-  assert.doesNotMatch(backfill, /(UPDATE|DELETE FROM) dbo\.(audits|audit_responses)/);
-  const repository = read("src/features/audits/repository.ts");
-  assert.match(repository, /status = 'in_progress'\s+AND EXISTS \(SELECT 1 FROM audit_question_scope WHERE audit_id = \$1\)/);
-});

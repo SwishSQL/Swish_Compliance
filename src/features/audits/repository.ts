@@ -207,7 +207,7 @@ export async function listAuditScopeItems(
     `SELECT
        c.id     AS control_id, c.code AS control_code, c.name AS control_name,
        COALESCE(ch.id, 0) AS test_id, ch.code AS test_code,
-       COALESCE(ch.name, N'Checklist questions') AS test_name,
+       COALESCE(ch.name, N'Historical checklist') AS test_name,
        t.id     AS template_id, t.code AS template_code, t.name AS template_name,
        i.id     AS item_id,    i.code AS item_code, i.sort_order AS item_sort_order,
        i.question, i.weight, i.is_critical,
@@ -349,47 +349,6 @@ export async function insertAuditSops(client: TxClient, auditId: number, sopIds:
      )`,
     [auditId, JSON.stringify(sopIds)]
   );
-}
-
-export async function captureAuditWorksheet(client: TxClient, auditId: number, testIds: number[]) {
-  await client.query(
-    `INSERT INTO audit_tests (audit_id, check_id)
-     SELECT $1, CAST(j.value AS INT) FROM OPENJSON($2) j
-     WHERE NOT EXISTS (
-       SELECT 1 FROM audit_tests x WHERE x.audit_id = $1 AND x.check_id = CAST(j.value AS INT)
-     )`, [auditId, JSON.stringify([...new Set(testIds)])]
-  );
-
-  // Existing audit_tests do not rerun the insert trigger during worksheet recovery.
-  await client.query(
-    `INSERT INTO audit_question_scope (audit_id, check_id, checklist_item_id)
-     SELECT a.id, at.check_id, q.checklist_item_id
-     FROM audits a JOIN audit_tests at ON at.audit_id = a.id
-     JOIN audit_test_questions q ON q.check_id = at.check_id
-     WHERE a.id = $1 AND (a.template_id IS NULL OR q.template_id = a.template_id)
-       AND (NOT EXISTS (SELECT 1 FROM audit_selected_checklists s WHERE s.audit_id = a.id)
-         OR EXISTS (SELECT 1 FROM audit_selected_checklists s
-                    WHERE s.audit_id = a.id AND s.template_id = q.template_id))
-       AND NOT EXISTS (SELECT 1 FROM audit_question_scope x WHERE x.audit_id = a.id
-                       AND x.check_id = at.check_id AND x.checklist_item_id = q.checklist_item_id)`, [auditId]
-  );
-
-  await client.query(
-    `INSERT INTO audit_question_scope (audit_id, check_id, checklist_item_id)
-     SELECT a.id, NULL, i.id
-     FROM audits a JOIN checklist_items i ON i.is_active = 1
-     JOIN checklist_templates t ON t.id = i.template_id AND t.is_active = 1
-     WHERE a.id = $1 AND (i.template_id = a.template_id
-       OR EXISTS (SELECT 1 FROM audit_selected_checklists s
-                  WHERE s.audit_id = a.id AND s.template_id = i.template_id))
-       AND NOT EXISTS (SELECT 1 FROM audit_question_scope x
-                       WHERE x.audit_id = a.id AND x.checklist_item_id = i.id)`, [auditId]
-  );
-
-  const { rows: [counts] } = await client.query<{ count: number }>(
-    "SELECT COUNT(DISTINCT checklist_item_id) AS count FROM audit_question_scope WHERE audit_id = $1", [auditId]
-  );
-  return counts.count;
 }
 
 /**
@@ -588,10 +547,10 @@ export async function computeAuditScore(auditId: number): Promise<{
 export async function submitAudit(
   id: number,
   summary: string | null
-): Promise<{ scorePct: number; criticalFailed: number; failedItemIds: number[] } | null> {
+): Promise<{ scorePct: number; criticalFailed: number; failedItemIds: number[] }> {
   const { scorePct, maxScore, criticalFailed } = await computeAuditScore(id);
 
-  const submitted = await execute(
+  await execute(
     `UPDATE audits SET
        status       = 'submitted',
        score        = $2,
@@ -599,12 +558,9 @@ export async function submitAudit(
        critical_failed = $4,
        summary      = $5,
        submitted_at = SYSUTCDATETIME()
-     WHERE id = $1 AND status = 'in_progress'
-       AND EXISTS (SELECT 1 FROM audit_question_scope WHERE audit_id = $1)`,
+     WHERE id = $1`,
     [id, scorePct, maxScore, criticalFailed, summary]
   );
-
-  if (!submitted) return null;
 
   // A submitted audit's findings now feed control health (an unresolved
   // finding makes its control failing; a clean answer makes it healthy).

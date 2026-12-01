@@ -53,7 +53,7 @@ const pi = (name) => `"${String(name).replace(/"/g, '""')}"`; // PostgreSQL iden
 /** Tables whose rows are created by sql/002_seed.sql or the bootstrap admin. */
 const SEEDED_TABLES = new Set(["brands", "departments", "divisions", "config_options", "org_units", "users"]);
 // These SQL Server tables are rebuilt from the copied source relationships.
-const DERIVED_LIBRARY_TABLES = new Set(["sop_domains", "sop_frameworks", "sop_tests", "audit_question_scope", "audit_selected_checklists"]);
+const DERIVED_LIBRARY_TABLES = new Set(["sop_domains", "sop_frameworks", "sop_tests", "audit_question_scope"]);
 const BYTE_BUDGET = 4 * 1024 * 1024; // per INSERT statement
 const MAX_PARAMS = 2000; // SQL Server allows 2,100 per request
 
@@ -439,7 +439,7 @@ async function main() {
 
     if (mismatches > 0) throw new Error(`Verification failed (${mismatches} problem(s)); nothing was changed in SQL Server.`);
 
-    await run("EXEC dbo.backfill_sop_links_and_audit_scope; EXEC dbo.backfill_open_audit_worksheets;");
+    await run("EXEC dbo.backfill_sop_links_and_audit_scope;");
     await tx.commit();
     tx = null;
     log(`\nDone. ${totalRows} rows in ${copyOrder.length} tables copied and verified.`);

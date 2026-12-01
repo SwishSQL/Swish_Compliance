@@ -5,10 +5,9 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth/guard";
 import { departmentManagerIds } from "@/lib/auth/people";
-import { execute, queryAll, withTransaction } from "@/lib/db";
+import { execute, withTransaction } from "@/lib/db";
 import {
   createAudit,
-  captureAuditWorksheet,
   insertAuditSops,
   upsertResponse,
   saveResponseNoteOnly,
@@ -21,7 +20,7 @@ import {
   deleteAuditAttachment,
 } from "./repository";
 import { autoCreateCapasForAudit } from "../capa/repository";
-import { isScopeType, resolveScope } from "./scope";
+import { resolveScope } from "./scope";
 import { onAuditFinalized } from "@/features/risks/triggers";
 import { MAX_CASE_COUNT, countsToPercents, responseForCounts } from "./scoring";
 import { notify } from "@/features/notifications/service";
@@ -212,10 +211,6 @@ export async function createAuditAction(formData: FormData) {
   });
 
   const sopIds = selectedSopIds(formData);
-  const selectedTemplates = [...new Set(z.array(z.coerce.number().int().positive()).parse([
-    ...formData.getAll("template_ids"),
-    ...(parsed.template_id ? [parsed.template_id] : []),
-  ]))];
   if (sopIds.length === 0) {
     throw new Error("Pick at least one Policy / SOP.");
   }
@@ -232,12 +227,8 @@ export async function createAuditAction(formData: FormData) {
     scopeType,
     domainId: parsed.domain_id,
     frameworkId: parsed.framework_id,
-    templateIds: selectedTemplates,
   });
 
-  if (selectedTemplates.some((id) => !scope.templateIds.includes(id))) {
-    redirect("/audits/new?error=invalid_checklists");
-  }
   if (scope.tests.length === 0) {
     // Not a crash: send the user back to the form with an explanation and a
     // link to the controls that need tests (a thrown error would show the
@@ -251,8 +242,6 @@ export async function createAuditAction(formData: FormData) {
     redirect(`/audits/new?error=no_tests${fw ? `&framework=${fw}` : ""}`);
   }
 
-  if (scope.questionCount === 0) redirect("/audits/new?error=no_questions");
-
   // A Framework Audit pins one framework; the broader types cover many, so
   // only record framework_id when it's genuinely singular.
   const frameworkId =
@@ -265,7 +254,7 @@ export async function createAuditAction(formData: FormData) {
   const testIds = scope.tests.map((t) => t.id);
   const id = await withTransaction(async (client) => {
     const auditId = await createAudit(client, {
-      template_id: selectedTemplates.length === 1 ? selectedTemplates[0] : null,
+      template_id: parsed.template_id ?? null,
       brand_id: parsed.brand_id,
       department_id: parsed.department_id,
       location: parsed.location,
@@ -295,15 +284,16 @@ export async function createAuditAction(formData: FormData) {
     // the first of these.
     await insertAuditSops(client, auditId, sopIds);
 
-    if (selectedTemplates.length) {
-      await client.query(
-        `INSERT INTO audit_selected_checklists (audit_id, template_id)
-         SELECT $1, CAST(j.value AS INT) FROM OPENJSON($2) j`,
-        [auditId, JSON.stringify(selectedTemplates)]
-      );
-    }
-    const questionCount = await captureAuditWorksheet(client, auditId, testIds);
-    if (!questionCount) redirect("/audits/new?error=no_questions");
+    // Inserting tests also captures their active questions in the same transaction.
+    await client.query(
+      `INSERT INTO audit_tests (audit_id, check_id)
+       SELECT DISTINCT $1, CAST(j.value AS INT) FROM OPENJSON($2) j
+       WHERE NOT EXISTS (
+         SELECT 1 FROM audit_tests x
+         WHERE x.audit_id = $1 AND x.check_id = CAST(j.value AS INT)
+       )`,
+      [auditId, JSON.stringify(testIds)]
+    );
 
     await client.query(
       `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
@@ -320,8 +310,7 @@ export async function createAuditAction(formData: FormData) {
           framework_count: scope.frameworkIds.length,
           control_count: scope.controls.length,
           test_count: testIds.length,
-          question_count: questionCount,
-          checklist_ids: selectedTemplates.length ? selectedTemplates : scope.templateIds,
+          question_count: scope.questionCount,
           start_at: parsed.start_at ?? null,
           end_at: parsed.end_at ?? null,
           assigned_to: parsed.assigned_to,
@@ -632,9 +621,10 @@ export async function submitAuditAction(formData: FormData) {
   assertCanEditAudit(audit, user);
   if (audit.status !== "in_progress") throw new Error("Audit is no longer in progress.");
 
-  const submission = await submitAudit(parsed.id, parsed.summary ?? null);
-  if (!submission) return { error: "Load the checklist questions before submitting this audit." };
-  const { scorePct, criticalFailed, failedItemIds } = submission;
+  const { scorePct, criticalFailed, failedItemIds } = await submitAudit(
+    parsed.id,
+    parsed.summary ?? null
+  );
 
   await execute(
     `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
@@ -671,115 +661,6 @@ export async function submitAuditAction(formData: FormData) {
   revalidatePath("/audits");
   revalidatePath(`/audits/${parsed.id}`);
   revalidatePath("/capa");
-}
-
-type WorksheetPreview = {
-  scopeKey: string;
-  tests: { id: number; name: string }[];
-  checklists: { id: number; name: string; question_count: number }[];
-};
-
-async function auditWorksheetPreview(auditId: number): Promise<WorksheetPreview> {
-  const user = await requireUser();
-  const audit = await getAudit(auditId);
-  if (!audit) throw new Error("Audit not found.");
-  assertCanEditAudit(audit, user);
-  if (audit.status !== "in_progress") throw new Error("Only open audits can load questions.");
-  const [pinned, selection] = await Promise.all([
-    queryAll<{ id: number; name: string }>(
-      "SELECT ch.id, ch.name FROM audit_tests at JOIN checks ch ON ch.id = at.check_id WHERE at.audit_id = $1",
-      [auditId]
-    ),
-    queryAll<{ template_id: number }>(
-      "SELECT template_id FROM audit_selected_checklists WHERE audit_id = $1", [auditId]
-    ),
-  ]);
-  const templateIds = audit.template_id ? [audit.template_id] : selection.map((row) => row.template_id);
-  const sopIds = audit.policy_ids.length ? audit.policy_ids : audit.policy_id ? [audit.policy_id] : [];
-  let tests = pinned;
-  if (!tests.length && !templateIds.length && sopIds.length && audit.department_id && isScopeType(audit.scope_type)) {
-    const scope = await resolveScope({
-      sopIds, departmentId: audit.department_id, scopeType: audit.scope_type,
-      domainId: audit.domain_id, frameworkId: audit.framework_id,
-    });
-    tests = scope.tests;
-    if (tests.length && audit.framework_id && audit.scope_type !== "framework") {
-      // Broader audits store framework_id only when their original scope was singular.
-      tests = await queryAll<{ id: number; name: string }>(
-        `SELECT ch.id, ch.name FROM checks ch JOIN controls c ON c.id = ch.control_id
-         WHERE c.framework_id = $1 AND ch.id = ANY($2::int[])`,
-        [audit.framework_id, tests.map((test) => test.id)]
-      );
-    }
-  }
-  const checklists = await queryAll<WorksheetPreview["checklists"][number] & { question_ids: number[] }>(
-    `WITH questions AS (
-       SELECT q.template_id, q.checklist_item_id
-       FROM audit_test_questions q
-       WHERE q.check_id = ANY($1::int[]) AND ($3 = 0 OR q.template_id = ANY($2::int[]))
-       UNION
-       SELECT i.template_id, i.id FROM checklist_items i
-       WHERE i.is_active = 1 AND i.template_id = ANY($2::int[])
-     )
-     SELECT t.id, t.name, COUNT(*) AS question_count,
-       N'[' + STRING_AGG(CAST(q.checklist_item_id AS NVARCHAR(MAX)), ',')
-         WITHIN GROUP (ORDER BY q.checklist_item_id) + N']' AS question_ids__json
-     FROM questions q JOIN checklist_templates t ON t.id = q.template_id AND t.is_active = 1
-     GROUP BY t.id, t.name ORDER BY t.name, t.id`,
-    [tests.map((test) => test.id), templateIds, templateIds.length]
-  );
-  return {
-    scopeKey: JSON.stringify([tests.map((test) => test.id).sort((a, b) => a - b),
-      checklists.map((checklist) => [checklist.id, checklist.question_ids])]),
-    tests,
-    checklists: checklists.map(({ id, name, question_count }) => ({ id, name, question_count })),
-  };
-}
-
-export async function previewAuditWorksheetAction(auditId: number) {
-  const id = z.number().int().positive().parse(auditId);
-  try {
-    return { preview: await auditWorksheetPreview(id) };
-  } catch (err) {
-    console.error("Audit worksheet preview failed", err);
-    return { error: "Could not find questions for the saved audit scope. Check that the linked tests and checklists are active." };
-  }
-}
-
-export async function loadAuditWorksheetAction(auditId: number, scopeKey: string) {
-  const id = z.number().int().positive().parse(auditId);
-  const user = await requireUser();
-  try {
-    const preview = await auditWorksheetPreview(id);
-    if (!preview.checklists.length) return { error: "No active questions were found for this audit scope." };
-    if (preview.scopeKey !== scopeKey) return { error: "The scope changed. Open the preview again before loading." };
-    const result = await withTransaction(async (client) => {
-      const { rows: [audit] } = await client.query<AuditGuardSubject>(
-        "SELECT status, auditor_id, assigned_to FROM audits WITH (UPDLOCK, HOLDLOCK) WHERE id = $1", [id]
-      );
-      if (!audit || audit.status !== "in_progress") return false;
-      assertCanEditAudit(audit, user);
-      const { rows: [existing] } = await client.query<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM audit_question_scope WHERE audit_id = $1", [id]
-      );
-      if (existing.count) return true;
-      const count = await captureAuditWorksheet(client, id, preview.tests.map((test) => test.id));
-      if (!count) throw new Error("No active questions remain in this scope.");
-      await client.query(
-        `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
-         VALUES ($1, $2, 'audit:questions_loaded', 'audit', $3, $4)`,
-        [user.id, user.email, id, JSON.stringify({ question_count: count })]
-      );
-      return true;
-    });
-    if (!result) return { error: "This audit is no longer open." };
-    revalidatePath(`/audits/${id}`);
-    revalidatePath("/my-work");
-    return { ok: true };
-  } catch (err) {
-    console.error("Audit worksheet recovery failed", err);
-    return { error: "The worksheet could not be loaded. Check the current audit scope and try again." };
-  }
 }
 
 /**
