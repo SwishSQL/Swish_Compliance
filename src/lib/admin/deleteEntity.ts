@@ -3,8 +3,8 @@ import { withTransaction, queryOne, queryAll } from "@/lib/db";
 import { recomputeAllControlHealth } from "@/features/controls/repository";
 
 /**
- * Generic admin "Delete" for entities that have a detail
- * page: SOPs, Domains, Frameworks, Controls, Tests, Checklist templates, Audits,
+ * Generic admin "Delete" for the seven entities that have a real detail
+ * page: SOPs, Domains, Frameworks, Controls, Checklist templates, Audits,
  * CAPAs. Gated to admin/compliance by the caller (canDeleteOrArchive) —
  * this module assumes the permission check already happened.
  *
@@ -22,7 +22,6 @@ export type EntityType =
   | "domain"
   | "framework"
   | "control"
-  | "check"
   | "checklist_template"
   | "audit"
   | "capa"
@@ -34,7 +33,6 @@ const ENTITY_TABLE: Record<EntityType, string> = {
   domain: "domains",
   framework: "frameworks",
   control: "controls",
-  check: "checks",
   checklist_template: "checklist_templates",
   audit: "audits",
   capa: "corrective_actions",
@@ -47,7 +45,6 @@ export const ENTITY_LABEL: Record<EntityType, string> = {
   domain: "Domain",
   framework: "Framework",
   control: "Control",
-  check: "Test",
   checklist_template: "Checklist template",
   audit: "Audit",
   capa: "Corrective action",
@@ -60,7 +57,6 @@ export const ENTITY_LIST_PATH: Record<EntityType, string> = {
   domain: "/domains",
   framework: "/frameworks",
   control: "/controls",
-  check: "/tests",
   checklist_template: "/checklists/templates",
   audit: "/audits",
   capa: "/capa",
@@ -85,11 +81,6 @@ export type DeleteImpact = {
    *  and show this instead of attempting the delete. */
   blockedReason: string | null;
 };
-
-const TEST_AUDIT_IDS = `SELECT audit_id FROM audit_tests WHERE check_id = $1
-  UNION SELECT audit_id FROM audit_question_scope WHERE check_id = $1`;
-const TEST_RESULTS_COUNT = "SELECT COUNT(*) n FROM check_results WHERE check_id = $1";
-const TEST_HISTORY_REASON = "This test has audit history or recorded results. Archive it instead.";
 
 async function impactCount(sql: string, id: number): Promise<number> {
   const row = await queryOne<{ n: string }>(sql, [id]);
@@ -215,24 +206,6 @@ export async function getDeleteImpact(
           cascaded: false,
         },
         { label: "Audits using this record", count: auditsUsing, cascaded: false },
-      ];
-      break;
-    }
-    case "check": {
-      const [audits, results, sops, questions, controls] = await Promise.all([
-        impactCount(`SELECT COUNT(*) n FROM (${TEST_AUDIT_IDS}) AS linked_audits`, id),
-        impactCount(TEST_RESULTS_COUNT, id),
-        impactCount("SELECT COUNT(*) n FROM sop_tests WHERE test_id = $1", id),
-        impactCount("SELECT COUNT(*) n FROM check_checklist_items WHERE check_id = $1", id),
-        impactCount("SELECT COUNT(*) n FROM control_links WHERE entity_type = 'check' AND entity_id = $1", id),
-      ]);
-      if (audits || results) blockedReason = TEST_HISTORY_REASON;
-      rows = [
-        { label: "Audits using this test", count: audits, cascaded: false },
-        { label: "Recorded test results", count: results, cascaded: false },
-        { label: "Direct SOP links", count: sops, cascaded: false },
-        { label: "Checklist question links", count: questions, cascaded: false },
-        { label: "Control reference links", count: controls, cascaded: false },
       ];
       break;
     }
@@ -450,20 +423,11 @@ export async function deleteEntityWithBackup(
   const table = ENTITY_TABLE[type];
 
   await withTransaction(async (client) => {
-    const lock = type === "check" ? " WITH (XLOCK, HOLDLOCK)" : "";
-    const existing = await client.query(`SELECT * FROM ${table}${lock} WHERE id = $1`, [id]);
+    const existing = await client.query(`SELECT * FROM ${table} WHERE id = $1`, [id]);
     if (existing.rows.length === 0) {
       throw new Error(`${ENTITY_LABEL[type]} not found — it may already be deleted.`);
     }
     const snapshot = existing.rows[0];
-
-    if (type === "check") {
-      const { rows: [usage] } = await client.query<{ audits: number; results: number }>(
-        `SELECT (SELECT COUNT(*) FROM (${TEST_AUDIT_IDS}) AS linked_audits) AS audits,
-                (${TEST_RESULTS_COUNT}) AS results`, [id]
-      );
-      if (usage.audits || usage.results) throw new Error(TEST_HISTORY_REASON);
-    }
 
     // checklist_template deletion is blocked at the DB level (ON DELETE
     // RESTRICT from audits.template_id) — surface that as a normal error

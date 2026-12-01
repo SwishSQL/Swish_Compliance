@@ -141,7 +141,7 @@ export default async function TestsPage({
               </tr>
             )}
             {checks.map((ch) => {
-              const overdue = ch.is_active && ch.next_due_date && ch.next_due_date < today;
+              const overdue = ch.next_due_date && ch.next_due_date < today;
               return (
                 <tr key={ch.id} className="border-t border-gray-100 hover:bg-gray-50">
                   <td className="px-5 py-3">
@@ -164,9 +164,7 @@ export default async function TestsPage({
                   <td className="px-5 py-3 text-gray-600 text-xs">{ch.control_name ?? "—"}</td>
                   <td className="px-5 py-3 text-gray-600 text-xs">{FREQUENCY_LABEL[ch.frequency]}</td>
                   <td className="px-5 py-3">
-                    {!ch.is_active ? (
-                      <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">Archived</span>
-                    ) : ch.last_status ? (
+                    {ch.last_status ? (
                       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border ${CHECK_STATUS_TONE[ch.last_status]}`}>
                         {CHECK_STATUS_LABEL[ch.last_status]}
                       </span>

@@ -1,5 +1,5 @@
 import "server-only";
-import { queryAll, queryOne, withTransaction } from "@/lib/db";
+import { queryAll, queryOne, execute } from "@/lib/db";
 import type {
   Check,
   CheckResult,
@@ -147,35 +147,30 @@ export async function recordResult(input: {
   performed_by: number;
   checklist_template_id?: number | null;
 }): Promise<number> {
-  return withTransaction(async (client) => {
-    const { rows: [check] } = await client.query<{ frequency: CheckFrequency }>(
-      "SELECT frequency FROM checks WITH (UPDLOCK, HOLDLOCK) WHERE id = $1 AND is_active = 1",
-      [input.check_id]
-    );
-    if (!check) throw new Error("Only active tests can record a result.");
+  const row = await queryOne<{ id: number }>(
+    `INSERT INTO check_results
+       (check_id, status, notes, evidence_url, evidence_name, evidence_mime, performed_by, checklist_template_id)
+     OUTPUT INSERTED.id
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      input.check_id,
+      input.status,
+      input.notes,
+      input.evidence_url ?? null,
+      input.evidence_name ?? null,
+      input.evidence_mime ?? null,
+      input.performed_by,
+      input.checklist_template_id ?? null,
+    ]
+  );
 
-    const { rows: [row] } = await client.query<{ id: number }>(
-      `INSERT INTO check_results
-         (check_id, status, notes, evidence_url, evidence_name, evidence_mime, performed_by, checklist_template_id)
-       OUTPUT INSERTED.id
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        input.check_id,
-        input.status,
-        input.notes,
-        input.evidence_url ?? null,
-        input.evidence_name ?? null,
-        input.evidence_mime ?? null,
-        input.performed_by,
-        input.checklist_template_id ?? null,
-      ]
-    );
+  // Update cached fields on the check itself
+  const check = await getCheck(input.check_id);
+  const next = check ? nextDueFor(check.frequency) : null;
+  await execute(
+    `UPDATE checks SET last_status = $2, last_result_at = SYSUTCDATETIME(), next_due_date = $3 WHERE id = $1`,
+    [input.check_id, input.status, next]
+  );
 
-    await client.query(
-      `UPDATE checks SET last_status = $2, last_result_at = SYSUTCDATETIME(), next_due_date = $3 WHERE id = $1`,
-      [input.check_id, input.status, nextDueFor(check.frequency)]
-    );
-
-    return row.id;
-  });
+  return row!.id;
 }

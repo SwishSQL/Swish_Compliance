@@ -9,7 +9,6 @@ import {
   type DeleteImpact,
 } from "@/lib/admin/deleteEntity";
 import { queryOne } from "@/lib/db";
-import { sopLinkScope } from "@/features/sops/linkVisibility";
 
 /**
  * Finalized compliance records are never deleted (docs/RBAC.md §11):
@@ -45,7 +44,7 @@ export async function getDeleteImpactAction(
   id: number
 ): Promise<DeleteImpact & { allowed: boolean }> {
   const user = await requireUser();
-  if (!mayDelete(user, type) || (type === "check" && !(await sopLinkScope(user, "test", id)).targetAllowed)) {
+  if (!mayDelete(user, type)) {
     return { allowed: false, exists: false, title: "", rows: [], blockedReason: null };
   }
   const impact = await getDeleteImpact(type, id);
@@ -66,7 +65,7 @@ export async function deleteEntityAction(
   id: number
 ): Promise<{ ok: true; redirectTo: string } | { ok: false; error: string }> {
   const user = await requireUser();
-  if (!mayDelete(user, type) || (type === "check" && !(await sopLinkScope(user, "test", id)).targetAllowed)) {
+  if (!mayDelete(user, type)) {
     return { ok: false, error: "You are not allowed to delete this." };
   }
   const finalized = await finalizedReason(type, id);

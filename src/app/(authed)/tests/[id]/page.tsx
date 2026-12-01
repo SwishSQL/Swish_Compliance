@@ -1,5 +1,3 @@
-import DeleteEntityButton from "@/features/admin/delete/DeleteEntityButton";
-import { ArchiveLibraryRecord } from "@/features/library/RecordManagement";
 import LinkedSops from "@/features/sops/LinkedSops";
 import Link from "next/link";
 import TestChecklists from "@/features/library/TestChecklists";
@@ -9,7 +7,7 @@ import { PathTrail } from "@/features/shell/library";
 import { getScopedIds, getUserScope } from "@/lib/auth/access";
 import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
-import { requirePermission, canEditSops, canDeleteOrArchive } from "@/lib/auth/guard";
+import { requirePermission, canEditSops } from "@/lib/auth/guard";
 import { linkChecklistToTestAction } from "@/features/links/actions";
 import Workspace from "@/features/shell/Workspace";
 import {
@@ -64,7 +62,7 @@ export default async function CheckDetailPage({
   );
 
   // "Link checklist" candidates: active checklists not already linked.
-  const canLink = check.is_active && canEditSops(user);
+  const canLink = canEditSops(user);
   const linkedTemplateIds = new Set(linkedItems.map((i) => i.template_id));
   const linkableChecklists = canLink
     ? checklists.filter((cl) => !linkedTemplateIds.has(cl.id))
@@ -111,7 +109,7 @@ export default async function CheckDetailPage({
 
       {/* Header */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 mb-4">
-        <div className="mb-2 flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-3 mb-2">
           {check.last_status ? (
             <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border ${CHECK_STATUS_TONE[check.last_status]}`}>
               {CHECK_STATUS_LABEL[check.last_status]}
@@ -120,15 +118,6 @@ export default async function CheckDetailPage({
             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs text-gray-500 bg-gray-100">Never run</span>
           )}
           <span className="text-xs text-gray-500">{FREQUENCY_LABEL[check.frequency]}</span>
-          {!check.is_active && (
-            <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">Archived</span>
-          )}
-          {canDeleteOrArchive(user) && (
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <ArchiveLibraryRecord kind="check" id={check.id} active={check.is_active} />
-              <DeleteEntityButton entityType="check" entityId={check.id} label="Test" />
-            </div>
-          )}
         </div>
         <h2 className="text-lg font-bold text-gray-900 mb-1">{check.name}</h2>
         {check.description && <p className="text-sm text-gray-600 mb-3">{check.description}</p>}
@@ -289,7 +278,7 @@ export default async function CheckDetailPage({
 
       {/* Record new result — collapsed by default (native <details>) so the
           form + evidence dropzone don't sit open taking a full screen. */}
-      {check.is_active && <details className="group bg-white rounded-2xl border border-gray-200 shadow-sm mb-4">
+      <details className="group bg-white rounded-2xl border border-gray-200 shadow-sm mb-4">
         <summary className="cursor-pointer list-none px-4 py-3 flex items-center gap-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">
           <span className="transition-transform group-open:rotate-90 text-gray-400">▶</span>
           ➕ Record a new result
@@ -359,7 +348,7 @@ export default async function CheckDetailPage({
           </label>
           <button type="submit" className="bg-brand-700 hover:bg-brand-800 text-white px-5 py-2.5 rounded-lg text-sm font-medium">Record result</button>
         </form>
-      </details>}
+      </details>
 
       {/* History */}
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
