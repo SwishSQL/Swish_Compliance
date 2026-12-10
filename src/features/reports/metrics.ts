@@ -81,9 +81,9 @@ export const KPIS: Record<KpiKey, KpiDefinition> = {
     entity: "sop",
     table: "sops",
     alias: "s",
-    where: "1 = 1",
+    where: "s.status <> 'archived'",
     definition:
-      "Every SOP record in the register, in any status — including drafts, revisions in progress, rejected and archived SOPs.",
+      "Every SOP record in the register except archived ones — including drafts, revisions in progress and rejected SOPs.",
   },
   audits_done: {
     key: "audits_done",

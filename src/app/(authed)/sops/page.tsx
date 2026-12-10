@@ -22,7 +22,9 @@ const GROUPS: { key: string; label: string; statuses: SopStatus[] }[] = [
   },
   { key: "returned", label: "Returned", statuses: ["returned_to_dm", "returned_to_compliance", "returned_to_be"] },
   { key: "draft", label: "Draft", statuses: ["draft"] },
-  { key: "closed", label: "Rejected or archived", statuses: ["rejected", "archived"] },
+  { key: "closed", label: "Rejected", statuses: ["rejected"] },
+  // Archived SOPs stay on record but are left out of every total; this chip is the only way they show.
+  { key: "archived", label: "Archived", statuses: ["archived"] },
 ];
 
 type Search = { search?: string; group?: string; department?: string; view?: string };
@@ -81,7 +83,8 @@ export default async function SopsPage({ searchParams }: { searchParams: Promise
     cardFor.set(key, c);
   };
   const deptName = new Map(departments.map((d) => [d.id, d.name]));
-  for (const r of visible) {
+  const counted = visible.filter((r) => r.status !== "archived");
+  for (const r of counted) {
     if (r.is_all_departments) touch(ALL_DEPTS, "All departments", r.status);
     else if (r.department_ids.length === 0) touch(NO_DEPT, "No department set", r.status);
     else for (const id of r.department_ids) touch(String(id), deptName.get(id) ?? `Department ${id}`, r.status);
@@ -95,10 +98,12 @@ export default async function SopsPage({ searchParams }: { searchParams: Promise
     key === ALL_DEPTS ? r.is_all_departments : key === NO_DEPT ? !r.is_all_departments && r.department_ids.length === 0 : !r.is_all_departments && r.department_ids.includes(Number(key));
   const activeDept = sp.department ? cards.find((c) => c.key === sp.department) ?? null : null;
   // A department with no SOPs has no card; asking for it directly shows an empty list, not everything.
-  const inScope = activeDept ? visible.filter((r) => inDepartment(activeDept.key, r)) : sp.department ? [] : visible;
+  const deptRows = activeDept ? visible.filter((r) => inDepartment(activeDept.key, r)) : sp.department ? [] : visible;
+  const inScope = deptRows.filter((r) => r.status !== "archived");
+  const archivedRows = deptRows.filter((r) => r.status === "archived");
 
   const group = GROUPS.find((g) => g.key === sp.group) ?? null;
-  const rows = group ? inScope.filter((r) => group.statuses.includes(r.status)) : inScope;
+  const rows = group ? (group.key === "archived" ? archivedRows : inScope.filter((r) => group.statuses.includes(r.status))) : inScope;
 
   // Overview first when there is more than one department to choose from;
   // searching, a status filter, "Show every SOP" or a department opens the list.
@@ -117,7 +122,7 @@ export default async function SopsPage({ searchParams }: { searchParams: Promise
   const seededSop = isAdmin ? await queryOne<{ id: number }>(`SELECT TOP (1) id FROM sops WHERE code = 'HRD-REC-01'`) : null;
   const showImportButton = isAdmin && !seededSop;
   const filtering = !!sp.search || (!!sp.department && !activeDept);
-  const sum = (k: "approved" | "review" | "returned") => visible.filter((r) => stateOf(r.status) === k).length;
+  const sum = (k: "approved" | "review" | "returned") => counted.filter((r) => stateOf(r.status) === k).length;
 
   return (
     <Workspace
@@ -166,7 +171,7 @@ export default async function SopsPage({ searchParams }: { searchParams: Promise
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 mb-5">
             <p className="text-sm text-gray-500">
               <b className="font-semibold text-gray-900 tabular-nums">{cards.length}</b> departments ·{" "}
-              <b className="font-semibold text-gray-900 tabular-nums">{visible.length}</b> SOPs ·{" "}
+              <b className="font-semibold text-gray-900 tabular-nums">{counted.length}</b> SOPs ·{" "}
               <span className="text-emerald-700">{sum("approved")} approved</span> ·{" "}
               <span className="text-sky-700">{sum("review")} in review</span>
               {sum("returned") > 0 && <> · <span className="text-amber-700">{sum("returned")} returned</span></>}
@@ -196,7 +201,7 @@ export default async function SopsPage({ searchParams }: { searchParams: Promise
                   href={qs({ group: g.key })}
                   current={group?.key === g.key}
                   label={g.label}
-                  n={inScope.filter((r) => g.statuses.includes(r.status)).length}
+                  n={g.key === "archived" ? archivedRows.length : inScope.filter((r) => g.statuses.includes(r.status)).length}
                 />
               ))}
             </nav>
@@ -288,7 +293,7 @@ export default async function SopsPage({ searchParams }: { searchParams: Promise
               </table>
             </div>
             <div className="px-6 py-3 border-t border-gray-100 text-xs text-gray-500">
-              Showing {rows.length} of {inScope.length} SOPs
+              Showing {rows.length} of {group?.key === "archived" ? archivedRows.length : inScope.length} SOPs
             </div>
           </section>
         </>
@@ -304,7 +309,7 @@ function DepartmentCard({ card, href }: { card: Card; href: string }) {
     ["Approved", card.approved, card.approved > 0 ? "text-emerald-700" : "text-gray-300"],
     ["In review", card.review, card.review > 0 ? "text-sky-700" : "text-gray-300"],
     ["Returned", card.returned, card.returned > 0 ? "text-amber-700" : "text-gray-300"],
-    ["Draft or closed", card.other, card.other > 0 ? "text-gray-600" : "text-gray-300"],
+    ["Draft or rejected", card.other, card.other > 0 ? "text-gray-600" : "text-gray-300"],
   ];
   return (
     <Link
@@ -331,7 +336,7 @@ function DepartmentCard({ card, href }: { card: Card; href: string }) {
 
       <div
         className="mt-4 flex h-1.5 w-full overflow-hidden rounded-full bg-gray-100"
-        title={`${card.approved} approved · ${card.review} in review · ${card.returned} returned · ${card.other} draft or closed`}
+        title={`${card.approved} approved · ${card.review} in review · ${card.returned} returned · ${card.other} draft or rejected`}
         aria-hidden="true"
       >
         <div className="bg-emerald-600" style={{ width: `${pct(card.approved)}%` }} />
