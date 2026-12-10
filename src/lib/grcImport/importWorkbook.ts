@@ -75,8 +75,16 @@ type Row = Record<string, unknown>;
  */
 export function readWorkbookSheets(buffer: Buffer) {
   const wb = XLSX.read(buffer, { type: "buffer" });
+  // Headers are matched case-insensitively (the importer reads upper-case names),
+  // so "KEY PERFORMANCE INDICATORS (KPIs)" and "(KPIS)" are the same column.
   const sheet = (name: string): Row[] =>
-    wb.Sheets[name] ? XLSX.utils.sheet_to_json<Row>(wb.Sheets[name], { defval: null }) : [];
+    wb.Sheets[name]
+      ? XLSX.utils.sheet_to_json<Row>(wb.Sheets[name], { defval: null }).map((row) => {
+          const out: Row = {};
+          for (const [k, v] of Object.entries(row)) out[k.trim().toUpperCase()] = v;
+          return out;
+        })
+      : [];
   return {
     departments: sheet("Departments"),
     domains: sheet("Domains"),

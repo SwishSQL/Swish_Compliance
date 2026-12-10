@@ -22,6 +22,18 @@ export default async function ImportDataPage() {
             Domain → Framework → Control → Test → Checklist → Question
             already works everywhere else in the app.
           </p>
+          <p className="mt-3">
+            <a
+              href="/templates/SOP_GRC_Blank_Template.xlsx"
+              download
+              className="inline-flex items-center gap-2 text-sm font-medium text-brand-700 hover:underline"
+            >
+              Download the blank template (.xlsx)
+            </a>
+            <span className="text-xs text-gray-500 ml-2">
+              Headers only, with a Read me sheet that explains every column.
+            </span>
+          </p>
           <ul className="text-xs text-gray-500 mt-3 space-y-1 list-disc list-inside">
             <li>
               Departments named in the file must already exist under{" "}
