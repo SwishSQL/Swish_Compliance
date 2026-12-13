@@ -6,7 +6,7 @@ import { requireUser } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
 import EmptyState from "@/features/shell/EmptyState";
 import { queryOne, queryAll } from "@/lib/db";
-import { listSopsAwaitingAck } from "@/features/sops/acknowledgments/repository";
+import { listSopsAwaitingAck, countSopsAwaitingAck } from "@/features/sops/acknowledgments/repository";
 
 /* ────────────────────────────────────────────────────────────────── */
 /*  Types                                                             */
@@ -143,7 +143,7 @@ export default async function MyWorkPage() {
   );
 
   /* ── Lists ──────────────────────────────────────────────────── */
-  const [myCapas, myAudits, sopsAwaitingAck, mySopsInWip] = await Promise.all([
+  const [myCapas, myAudits, sopsAwaitingAck, ackTotal, mySopsInWip] = await Promise.all([
     queryAll<CapaItem>(
       // Same role-scoped visibility as the counts above. Privileged
       // roles get the full register on My Work; DM sees only their
@@ -206,6 +206,8 @@ export default async function MyWorkPage() {
       [user.id]
     ),
     listSopsAwaitingAck(user.id, user.role, myDeptId, 6),
+    // The list above is capped at 6 to keep the tile short; the counters show the real total.
+    countSopsAwaitingAck(user.id, user.role, myDeptId),
     queryAll<SopOwned>(
       `SELECT TOP (5) id, code, title, status FROM sops
        WHERE (created_by = $1 OR owner_id = $1)
@@ -224,8 +226,8 @@ export default async function MyWorkPage() {
     (counts?.pending_sops_for_me ?? 0) +
     (counts?.my_capas_open ?? 0) +
     (counts?.audits_in_progress ?? 0) +
-    sopsAwaitingAck.length +
-    mySopsInWip.length;
+    ackTotal +
+    (counts?.sops_owned_draft ?? mySopsInWip.length);
 
   return (
     <Workspace
@@ -284,7 +286,7 @@ export default async function MyWorkPage() {
                 href={`/sops/${sopsAwaitingAck[0].id}`}
                 emoji="📖"
                 label="SOPs to acknowledge"
-                value={sopsAwaitingAck.length}
+                value={ackTotal}
                 tone="warn"
               />
             )}
@@ -319,7 +321,7 @@ export default async function MyWorkPage() {
         <StatCard
           icon="📖"
           label="To acknowledge"
-          value={sopsAwaitingAck.length}
+          value={ackTotal}
           href="/sops"
           tone="brand"
         />
@@ -356,7 +358,13 @@ export default async function MyWorkPage() {
           title="SOPs awaiting your acknowledgment"
           eyebrow="Newly approved"
           icon="📖"
-          actionLabel={sopsAwaitingAck.length > 0 ? "View all SOPs →" : undefined}
+          actionLabel={
+            ackTotal > sopsAwaitingAck.length
+              ? `${ackTotal - sopsAwaitingAck.length} more · View all SOPs →`
+              : sopsAwaitingAck.length > 0
+                ? "View all SOPs →"
+                : undefined
+          }
           actionHref="/sops"
         >
           {sopsAwaitingAck.length === 0 ? (

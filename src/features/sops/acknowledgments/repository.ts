@@ -120,16 +120,7 @@ export async function listAcknowledgments(
  * Approved SOPs the given user hasn't acknowledged yet AND is eligible
  * for. Drives the "SOPs awaiting your acknowledgment" tile on My Work.
  */
-export async function listSopsAwaitingAck(
-  userId: number,
-  userRole: string,
-  userDepartmentId: number | null,
-  limit = 25
-): Promise<Array<{ id: number; code: string | null; title: string; approved_at: string | null }>> {
-  return queryAll(
-    `SELECT TOP ($4) s.id, s.code, s.title, s.approved_at
-     FROM sops s
-     WHERE s.status = 'approved'
+const AWAITING_ACK_WHERE = `s.status = 'approved'
        AND (
          $2 = 'admin'
          -- No departments named at all = company-wide (migration 052).
@@ -142,8 +133,35 @@ export async function listSopsAwaitingAck(
        AND NOT EXISTS (
          SELECT 1 FROM sop_acknowledgments a
          WHERE a.sop_id = s.id AND a.user_id = $1
-       )
+       )`;
+
+export async function listSopsAwaitingAck(
+  userId: number,
+  userRole: string,
+  userDepartmentId: number | null,
+  limit = 25
+): Promise<Array<{ id: number; code: string | null; title: string; approved_at: string | null }>> {
+  return queryAll(
+    `SELECT TOP ($4) s.id, s.code, s.title, s.approved_at
+     FROM sops s
+     WHERE ${AWAITING_ACK_WHERE}
      ORDER BY s.approved_at DESC`,
     [userId, userRole, userDepartmentId, limit]
   );
+}
+
+/**
+ * How many SOPs await the user's acknowledgment — the real number, not the
+ * length of the short list above (which is capped to keep the tile small).
+ */
+export async function countSopsAwaitingAck(
+  userId: number,
+  userRole: string,
+  userDepartmentId: number | null
+): Promise<number> {
+  const row = await queryOne<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM sops s WHERE ${AWAITING_ACK_WHERE}`,
+    [userId, userRole, userDepartmentId]
+  );
+  return row?.n ?? 0;
 }
