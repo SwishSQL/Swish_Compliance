@@ -124,3 +124,12 @@ test("percentage entry: whole numbers adding up to 100, same pass rule", async (
   assert.equal(evaluateCounts(89, 11, 0).result, "fail");
   assert.equal(evaluateCounts(0, 0, 100).result, "no_applicable");
 });
+
+test("every CAPA status fits the corrective_actions.status column", async () => {
+  const sql = fs.readFileSync(new URL("../sql/010_capa_status_length.sql", import.meta.url), "utf8");
+  const width = Number(/ALTER COLUMN status NVARCHAR\((\d+)\)/.exec(sql)![1]);
+  const types = fs.readFileSync(new URL("../src/features/capa/types.ts", import.meta.url), "utf8");
+  const statuses = [...(/export type CapaStatus =([\s\S]*?);/.exec(types)![1].matchAll(/"([a-z_]+)"/g))].map((m) => m[1]);
+  assert.ok(statuses.includes("pending_compliance_verification"));
+  for (const s of statuses) assert.ok(s.length <= width, `${s} (${s.length}) > ${width}`);
+});
