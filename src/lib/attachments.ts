@@ -2,6 +2,14 @@ import "server-only";
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 
+/**
+ * Most bytes of files one form may send together. Server Actions accept a
+ * 30 MB body (next.config.ts) and IIS refuses requests over ~28.6 MB by
+ * default (requestLimits maxAllowedContentLength = 30,000,000), so a batch
+ * stays below both; bigger sets are uploaded in several goes.
+ */
+export const MAX_UPLOAD_BATCH_BYTES = 25 * 1024 * 1024; // 25 MB
+
 export const ALLOWED_ATTACHMENT_MIMES = new Set([
   // Images
   "image/png",

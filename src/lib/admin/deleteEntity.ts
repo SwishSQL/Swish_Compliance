@@ -145,6 +145,11 @@ export async function getDeleteImpact(
           cascaded: true,
         },
         {
+          label: "Attached files",
+          count: await impactCount(`SELECT COUNT(*) n FROM sop_attachments WHERE sop_id = $1`, id),
+          cascaded: true,
+        },
+        {
           label: "Domains under this SOP",
           count: await impactCount(`SELECT COUNT(*) n FROM (${SOP_DOMAINS_SQL}) x`, id),
           cascaded: true,
@@ -554,6 +559,19 @@ export async function deleteEntityWithBackup(
       for (const t of tiers) {
         await client.query(`DELETE FROM ${t.table} WHERE id IN (${t.ids})`, [id]);
       }
+      // The SOP's files (sop_attachments has no FK, so nothing cascades).
+      // Each is kept in deleted_records like the SOP itself.
+      const files = (
+        await client.query(`SELECT * FROM sop_attachments WHERE sop_id = $1`, [id])
+      ).rows;
+      for (const f of files) {
+        await client.query(
+          `INSERT INTO deleted_records (entity_type, entity_id, snapshot, deleted_by)
+           VALUES ($1, $2, $3, $4)`,
+          ["sop_attachment", f.id, JSON.stringify(f), actor.id]
+        );
+      }
+      await client.query(`DELETE FROM sop_attachments WHERE sop_id = $1`, [id]);
     }
 
     // Polymorphic links (control_links.entity_type/entity_id) aren't real

@@ -17,7 +17,10 @@ import {
   updateSop,
   setSopStatus,
   getSopById,
-  setSopAttachment,
+  addSopAttachments,
+  countSopAttachments,
+  deleteSopAttachments,
+  MAX_SOP_ATTACHMENTS,
   setSopLink,
   getOpenRevision,
   createSopRevision,
@@ -49,9 +52,7 @@ async function stageReviewerIds(next: SopStatus, sopId: number): Promise<number[
   return departmentManagerIds(await sopDepartmentIds(sopId));
 }
 import { notify } from "@/features/notifications/service";
-import {
-  extractAttachment as extractAttachmentShared,
-} from "@/lib/attachments";
+import { extractAttachments, MAX_UPLOAD_BATCH_BYTES } from "@/lib/attachments";
 import { eligibleUserIds } from "./acknowledgments/repository";
 
 /** Build the notification audience + copy for a given SOP transition. */
@@ -256,13 +257,32 @@ const CreateSchema = z.object({
   signatures_approval:    sectionField,
 });
 
-// Thin wrapper around the shared @/lib/attachments helper so the existing
-// call sites in this file keep working unchanged.
-async function extractAttachment(
-  formData: FormData,
-  fieldName = "attachment_file"
-) {
-  return extractAttachmentShared(formData, fieldName);
+/**
+ * Every file posted under `attachment_file` (the picker allows several),
+ * validated one by one, after checking the SOP would not end up with more
+ * than MAX_SOP_ATTACHMENTS files.
+ */
+async function extractSopFiles(formData: FormData, existing: number) {
+  const files = await extractAttachments(formData, "attachment_file");
+  if (files.reduce((sum, f) => sum + f.size, 0) > MAX_UPLOAD_BATCH_BYTES) {
+    throw new Error(
+      `These files add up to more than ${Math.round(MAX_UPLOAD_BATCH_BYTES / 1024 / 1024)} MB. Upload them in smaller groups.`
+    );
+  }
+  if (existing + files.length > MAX_SOP_ATTACHMENTS) {
+    throw new Error(
+      `A SOP can hold up to ${MAX_SOP_ATTACHMENTS} files. It has ${existing}; remove some before adding ${files.length} more.`
+    );
+  }
+  return files;
+}
+
+/** The attachment ids ticked under `name` (checkboxes), as numbers. */
+function idsFrom(formData: FormData, name: string): number[] {
+  return formData
+    .getAll(name)
+    .map((v) => Number(v))
+    .filter((n) => Number.isInteger(n) && n > 0);
 }
 
 /**
@@ -276,7 +296,7 @@ export async function createSopAction(formData: FormData) {
     throw new Error("You are not allowed to create SOPs.");
   }
 
-  const file = await extractAttachment(formData, "attachment_file");
+  const files = await extractSopFiles(formData, 0);
 
   const raw = Object.fromEntries(formData.entries());
   delete (raw as Record<string, unknown>).attachment_file;
@@ -328,9 +348,7 @@ export async function createSopAction(formData: FormData) {
   const id = await createSop({
     ...parsed,
     file_url: parsed.file_url || null,
-    attachment_data_url: file?.dataUrl ?? null,
-    attachment_name: file?.name ?? null,
-    attachment_mime: file?.mime ?? null,
+    attachments: files,
     brand_is_function: brandIsFunction,
     is_all_departments: isAllDepartments,
     department_ids: departmentIds,
@@ -365,7 +383,7 @@ export async function createSopAction(formData: FormData) {
       id,
       JSON.stringify({
         title: parsed.title,
-        attachment: file?.name ?? null,
+        attachments: files.map((f) => f.name),
         user_name: user.displayName,
         user_role: user.role,
       }),
@@ -459,12 +477,13 @@ export async function updateSopAction(formData: FormData) {
     throw new Error(`You can't edit this SOP while it is "${current.status}".`);
   }
 
-  const file = await extractAttachment(formData, "attachment_file");
-  const removeAttachment = formData.get("remove_attachment") === "true";
+  const removeIds = idsFrom(formData, "remove_attachment_id");
+  const existingFiles = await countSopAttachments(idRaw);
+  const files = await extractSopFiles(formData, Math.max(0, existingFiles - removeIds.length));
 
   const raw = Object.fromEntries(formData.entries());
   delete (raw as Record<string, unknown>).attachment_file;
-  delete (raw as Record<string, unknown>).remove_attachment;
+  delete (raw as Record<string, unknown>).remove_attachment_id;
 
   const blankToNull = (v: FormDataEntryValue | undefined) =>
     v === "" || v === undefined ? null : v;
@@ -503,10 +522,6 @@ export async function updateSopAction(formData: FormData) {
     title: parsed.title,
     description: parsed.description ?? null,
     file_url: parsed.file_url || null,
-    update_attachment: !!file || removeAttachment,
-    attachment_data_url: file?.dataUrl ?? null,
-    attachment_name: file?.name ?? null,
-    attachment_mime: file?.mime ?? null,
     brand_id: parsed.brand_id ?? null,
     department_id: parsed.department_id ?? null,
     department_ids: selectedDepartmentIds(formData),
@@ -525,6 +540,8 @@ export async function updateSopAction(formData: FormData) {
     appendices: parsed.appendices ?? null,
     signatures_approval: parsed.signatures_approval ?? null,
   });
+  const removedNames = await deleteSopAttachments(parsed.id, removeIds);
+  await addSopAttachments(parsed.id, files, user.id);
 
   await execute(
     `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
@@ -538,7 +555,8 @@ export async function updateSopAction(formData: FormData) {
         user_role: user.role,
         status_at_edit: current.status,
         title_changed: current.title !== parsed.title,
-        attachment_changed: !!file || removeAttachment,
+        attachments_added: files.map((f) => f.name),
+        attachments_removed: removedNames,
       }),
     ]
   );
@@ -572,53 +590,72 @@ export async function updateSopAction(formData: FormData) {
   redirect(`/sops/${parsed.id}`);
 }
 
-export async function updateSopAttachmentAction(formData: FormData) {
+export type SopFilesResult = { ok: boolean; message: string };
+
+/**
+ * Add one or more files to a SOP. Admin / Compliance / OPEX / BE and the
+ * owning department manager may do this at any status (user spec
+ * 2026-11-08); after approval the upload is logged as such.
+ *
+ * Returns a result instead of redirecting: the calling form shows the
+ * message and refreshes the page (a redirect back to the same page is not
+ * followed by the client router, which left the old file list on screen).
+ */
+export async function addSopAttachmentsAction(formData: FormData): Promise<SopFilesResult> {
   const user = await requireUser();
   const id = Number(formData.get("id"));
   const current = await getSopById(id);
-  if (!current) throw new Error("SOP not found.");
-  // Admin / Compliance / OPEX / BE and the owning department manager may
-  // attach or replace the file at any status (user spec 2026-11-08).
+  if (!current) return { ok: false, message: "SOP not found." };
   if (!canManageSop(await sopActor(user), current)) {
-    throw new Error("You don't have permission to change this SOP's file.");
+    return { ok: false, message: "You don't have permission to change this SOP's files." };
   }
-  const afterApproval = isSopLocked(current.status);
 
-  const file = await extractAttachment(formData, "attachment_file");
-  if (!file) throw new Error("No file was provided.");
+  let files: Awaited<ReturnType<typeof extractSopFiles>>;
+  try {
+    files = await extractSopFiles(formData, await countSopAttachments(id));
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : "The files could not be read." };
+  }
+  if (files.length === 0) return { ok: false, message: "Pick at least one file to upload." };
 
-  await setSopAttachment(id, file.dataUrl, file.name, file.mime);
+  await addSopAttachments(id, files, user.id);
   await execute(
     `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
-     VALUES ($1, $2, 'sop:attachment_updated', 'sop', $3, $4)`,
+     VALUES ($1, $2, 'sop:attachment_added', 'sop', $3, $4)`,
     [
       user.id,
       user.email,
       id,
       JSON.stringify({
-        name: file.name,
-        mime: file.mime,
-        replaced: !!current.attachment_data_url,
-        after_approval: afterApproval,
+        names: files.map((f) => f.name),
+        name: files.map((f) => f.name).join(", "),
+        after_approval: isSopLocked(current.status),
         user_name: user.displayName,
         user_role: user.role,
       }),
     ]
   );
   revalidatePath(`/sops/${id}`);
+  return {
+    ok: true,
+    message: `${files.length === 1 ? "1 file" : `${files.length} files`} uploaded. The upload is recorded in the history.`,
+  };
 }
 
-export async function removeSopAttachmentAction(formData: FormData) {
+/** Remove one file from a SOP (same rule as adding). */
+export async function removeSopAttachmentAction(formData: FormData): Promise<SopFilesResult> {
   const user = await requireUser();
   const id = Number(formData.get("id"));
+  const attachmentId = Number(formData.get("attachment_id"));
   const current = await getSopById(id);
-  if (!current) throw new Error("SOP not found.");
+  if (!current) return { ok: false, message: "SOP not found." };
   if (!canManageSop(await sopActor(user), current)) {
-    throw new Error("You don't have permission to change this SOP's file.");
+    return { ok: false, message: "You don't have permission to change this SOP's files." };
   }
-  const afterApproval = isSopLocked(current.status);
+  if (!Number.isInteger(attachmentId) || attachmentId <= 0) return { ok: false, message: "Invalid file." };
 
-  await setSopAttachment(id, null, null, null);
+  const removed = await deleteSopAttachments(id, [attachmentId]);
+  if (removed.length === 0) return { ok: false, message: "That file is no longer attached to this SOP." };
   await execute(
     `INSERT INTO audit_logs (user_id, user_email, action, entity, entity_id, details)
      VALUES ($1, $2, 'sop:attachment_removed', 'sop', $3, $4)`,
@@ -627,14 +664,16 @@ export async function removeSopAttachmentAction(formData: FormData) {
       user.email,
       id,
       JSON.stringify({
-        removed_name: current.attachment_name,
-        after_approval: afterApproval,
+        name: removed[0],
+        removed_name: removed[0],
+        after_approval: isSopLocked(current.status),
         user_name: user.displayName,
         user_role: user.role,
       }),
     ]
   );
   revalidatePath(`/sops/${id}`);
+  return { ok: true, message: `"${removed[0]}" removed. The change is recorded in the history.` };
 }
 
 /**

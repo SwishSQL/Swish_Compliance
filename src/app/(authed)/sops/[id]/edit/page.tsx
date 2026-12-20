@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
 import { queryAll } from "@/lib/db";
 import { updateSopAction } from "@/features/sops/actions";
-import { getSopById } from "@/features/sops/repository";
+import { getSopById, listSopAttachments, MAX_SOP_ATTACHMENTS } from "@/features/sops/repository";
 import FilePicker from "@/features/sops/FilePicker";
 import MultiSelect from "@/features/admin/users/MultiSelect";
 import {
@@ -30,6 +30,7 @@ export default async function EditSopPage({
     redirect(`/sops/${id}`);
   }
 
+  const files = await listSopAttachments(id);
   const brands = await queryAll<{ id: number; name: string }>(
     `SELECT id, name FROM brands WHERE is_active = 1 ORDER BY name`
   );
@@ -175,26 +176,36 @@ export default async function EditSopPage({
 
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1.5">
-              Attachment
+              Files ({files.length})
             </label>
-            {sop.attachment_name && (
-              <div className="mb-2 flex items-center gap-3 text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
-                <span>📎</span>
-                <span className="truncate flex-1">{sop.attachment_name}</span>
-                <label className="inline-flex items-center gap-1.5 text-red-600 hover:text-red-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    name="remove_attachment"
-                    value="true"
-                    className="accent-red-600"
-                  />
-                  Remove on save
-                </label>
-              </div>
+            {files.length > 0 && (
+              <ul className="mb-2 space-y-1.5">
+                {files.map((f) => (
+                  <li
+                    key={f.id}
+                    className="flex items-center gap-3 text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2"
+                  >
+                    <span>📎</span>
+                    <a href={`/sops/files/${f.id}`} className="truncate flex-1 hover:underline">
+                      {f.file_name}
+                    </a>
+                    <label className="inline-flex items-center gap-1.5 text-red-600 hover:text-red-800 cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        name="remove_attachment_id"
+                        value={f.id}
+                        className="accent-red-600"
+                      />
+                      Remove on save
+                    </label>
+                  </li>
+                ))}
+              </ul>
             )}
-            <FilePicker name="attachment_file" />
+            <FilePicker name="attachment_file" multiple />
             <p className="text-xs text-gray-500 mt-1">
-              Upload a new file to replace the existing one. Leave empty to keep it.
+              New files are added to the ones already attached (up to {MAX_SOP_ATTACHMENTS} per SOP, 10 MB each).
+              Tick &ldquo;Remove on save&rdquo; to take a file off.
             </p>
           </div>
 

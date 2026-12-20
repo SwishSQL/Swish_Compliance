@@ -41,7 +41,9 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["mssql", "tedious"],
   experimental: {
     serverActions: {
-      bodySizeLimit: "12mb",
+      // Several files of up to 10 MB each can go in one form (SOP files);
+      // a batch is capped at 25 MB in src/lib/attachments.ts.
+      bodySizeLimit: "30mb",
       allowedOrigins: serverActionOrigins(),
     },
   },
