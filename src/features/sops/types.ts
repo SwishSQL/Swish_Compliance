@@ -39,9 +39,8 @@ export type Sop = {
   /** Approval route (migration 007): "standard" | "opex_authored" | null (legacy). */
   workflow_route: string | null;
   file_url: string | null;
-  attachment_data_url: string | null;
-  attachment_name: string | null;
-  attachment_mime: string | null;
+  /** Files attached to this SOP (sop_attachments, migration 011). */
+  attachment_count: number;
   brand_id: number | null;
   brand_name: string | null;
   department_id: number | null;

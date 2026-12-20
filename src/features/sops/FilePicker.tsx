@@ -47,73 +47,140 @@ function humanSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+const MAX_BATCH_BYTES = 25 * 1024 * 1024; // keep in step with MAX_UPLOAD_BATCH_BYTES
+
+type Picked = {
+  file: File;
+  imagePreview: string | null;
+};
+
+function readPreview(file: File): Promise<string | null> {
+  if (!file.type.startsWith("image/")) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * File input with drag & drop and a preview. With `multiple`, several
+ * files can be picked (and added in more than one go); each can be taken
+ * off the list before the form is sent. The real <input type="file"> keeps
+ * the chosen files, so the form posts them under `name` as usual.
+ */
 export default function FilePicker({
   name = "attachment_file",
+  multiple = false,
 }: {
   name?: string;
+  multiple?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [picked, setPicked] = useState<{
-    name: string;
-    size: number;
-    mime: string;
-    imagePreview: string | null;
-  } | null>(null);
+  const [picked, setPicked] = useState<Picked[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   function pick() {
     inputRef.current?.click();
   }
 
-  function reset() {
-    setPicked(null);
-    setError(null);
-    if (inputRef.current) inputRef.current.value = "";
+  /** Put `files` into the real input, so they are what the form sends. */
+  function syncInput(files: File[]) {
+    if (!inputRef.current) return;
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    inputRef.current.files = dt.files;
+  }
+
+  async function accept(incoming: File[], keepExisting: boolean) {
+    const problems: string[] = [];
+    const fresh = incoming.filter((f) => {
+      if (f.size > MAX_BYTES) {
+        problems.push(`"${f.name}" is too large (${humanSize(f.size)}). Max 10 MB per file.`);
+        return false;
+      }
+      return true;
+    });
+    let next: File[] = multiple
+      ? [...(keepExisting ? picked.map((p) => p.file) : []), ...fresh]
+      : fresh.slice(0, 1);
+    // Picking the same file twice adds it once.
+    next = next.filter(
+      (f, i) => next.findIndex((g) => g.name === f.name && g.size === f.size && g.lastModified === f.lastModified) === i
+    );
+    const total = next.reduce((sum, f) => sum + f.size, 0);
+    if (total > MAX_BATCH_BYTES) {
+      problems.push(
+        `Together these files are ${humanSize(total)}. Up to 25 MB can be sent at once — upload the rest after saving.`
+      );
+      next = keepExisting ? picked.map((p) => p.file) : [];
+    }
+    setError(problems.length ? problems.join(" ") : null);
+    syncInput(next);
+    const previews = await Promise.all(next.map(readPreview));
+    setPicked(next.map((file, i) => ({ file, imagePreview: previews[i] })));
   }
 
   function onChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) {
-      reset();
-      return;
-    }
-    if (file.size > MAX_BYTES) {
-      setError(`File is too large (${humanSize(file.size)}). Max 10 MB.`);
-      reset();
-      return;
-    }
-    setError(null);
+    // The browser replaced the input's files with the new choice; add them
+    // to what was already picked.
+    void accept(Array.from(e.target.files ?? []), true);
+  }
 
-    if (file.type.startsWith("image/")) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setPicked({
-          name: file.name,
-          size: file.size,
-          mime: file.type,
-          imagePreview: typeof reader.result === "string" ? reader.result : null,
-        });
-      };
-      reader.readAsDataURL(file);
-    } else {
-      setPicked({
-        name: file.name,
-        size: file.size,
-        mime: file.type,
-        imagePreview: null,
-      });
-    }
+  function removeAt(index: number) {
+    const next = picked.filter((_, i) => i !== index);
+    syncInput(next.map((p) => p.file));
+    setPicked(next);
+    setError(null);
+  }
+
+  function reset() {
+    syncInput([]);
+    setPicked([]);
+    setError(null);
   }
 
   function onDrop(e: React.DragEvent<HTMLDivElement>) {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (!file || !inputRef.current) return;
-    const dt = new DataTransfer();
-    dt.items.add(file);
-    inputRef.current.files = dt.files;
-    inputRef.current.dispatchEvent(new Event("change", { bubbles: true }));
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length === 0) return;
+    void accept(files, true);
   }
+
+  const dropZone = (compact: boolean) => (
+    <div
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={onDrop}
+      onClick={pick}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          pick();
+        }
+      }}
+      className={`border-2 border-dashed border-gray-300 rounded-lg text-center cursor-pointer hover:border-brand-500 hover:bg-brand-50/30 transition-colors ${
+        compact ? "p-3" : "p-6"
+      }`}
+    >
+      {!compact && <div className="text-3xl mb-2">📎</div>}
+      <div className="text-sm font-medium text-gray-700">
+        {compact
+          ? "+ Add more files"
+          : multiple
+            ? "Drop files here, or click to pick (several at once is fine)"
+            : "Drop a file here, or click to pick"}
+      </div>
+      {!compact && (
+        <div className="text-xs text-gray-500 mt-1">
+          PDF · Word · Excel · PowerPoint · Image · CSV · TXT — up to 10 MB each
+          {multiple ? ", 25 MB per upload" : ""}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-2">
@@ -122,73 +189,64 @@ export default function FilePicker({
         type="file"
         name={name}
         accept={ACCEPT}
+        multiple={multiple}
         onChange={onChange}
         className="hidden"
       />
 
-      {picked ? (
-        <div className="border border-gray-200 rounded-lg p-3 bg-white">
-          <div className="flex items-start gap-4">
-            {picked.imagePreview ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={picked.imagePreview}
-                alt="preview"
-                className="w-24 h-24 object-cover rounded-md border border-gray-200 shrink-0"
-              />
-            ) : (
-              <div className="w-24 h-24 rounded-md border border-gray-200 bg-gray-50 flex items-center justify-center text-4xl shrink-0">
-                {iconFor(picked.mime)}
+      {picked.length > 0 && (
+        <ul className="space-y-2">
+          {picked.map((p, i) => (
+            <li
+              key={`${p.file.name}-${p.file.size}-${p.file.lastModified}`}
+              className="border border-gray-200 rounded-lg p-3 bg-white flex items-center gap-3"
+            >
+              {p.imagePreview ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={p.imagePreview}
+                  alt="preview"
+                  className="w-12 h-12 object-cover rounded-md border border-gray-200 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-md border border-gray-200 bg-gray-50 flex items-center justify-center text-2xl shrink-0">
+                  {iconFor(p.file.type)}
+                </div>
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium text-gray-900 truncate">{p.file.name}</div>
+                <div className="text-xs text-gray-500 mt-0.5">
+                  {humanSize(p.file.size)} · {p.file.type || "unknown type"}
+                </div>
               </div>
-            )}
-            <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium text-gray-900 truncate">
-                {picked.name}
-              </div>
-              <div className="text-xs text-gray-500 mt-0.5">
-                {humanSize(picked.size)} · {picked.mime || "unknown type"}
-              </div>
-              <div className="flex gap-2 mt-2">
+              <div className="flex gap-2 shrink-0">
+                {!multiple && (
+                  <button
+                    type="button"
+                    onClick={pick}
+                    className="text-xs px-3 py-1 border border-gray-300 hover:bg-gray-50 rounded-md"
+                  >
+                    Replace
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={pick}
-                  className="text-xs px-3 py-1 border border-gray-300 hover:bg-gray-50 rounded-md"
-                >
-                  Replace
-                </button>
-                <button
-                  type="button"
-                  onClick={reset}
+                  onClick={() => (multiple ? removeAt(i) : reset())}
                   className="text-xs px-3 py-1 border border-red-200 text-red-600 hover:bg-red-50 rounded-md"
                 >
                   Remove
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={onDrop}
-          onClick={pick}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              pick();
-            }
-          }}
-          className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center cursor-pointer hover:border-brand-500 hover:bg-brand-50/30 transition-colors"
-        >
-          <div className="text-3xl mb-2">📎</div>
-          <div className="text-sm font-medium text-gray-700">
-            Drop a file here, or click to pick
-          </div>
-          <div className="text-xs text-gray-500 mt-1">
-            PDF · Word · Excel · PowerPoint · Image · CSV · TXT — up to 10 MB
-          </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {picked.length === 0 ? dropZone(false) : multiple ? dropZone(true) : null}
+
+      {multiple && picked.length > 1 && (
+        <div className="text-xs text-gray-500">
+          {picked.length} files selected · {humanSize(picked.reduce((sum, p) => sum + p.file.size, 0))}
         </div>
       )}
 

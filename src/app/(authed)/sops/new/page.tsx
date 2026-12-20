@@ -139,11 +139,12 @@ export default async function NewSopPage() {
 
           <div>
             <label className="block text-xs font-medium text-gray-600 mb-1.5">
-              Attachment (optional)
+              Files (optional)
             </label>
-            <FilePicker name="attachment_file" />
+            <FilePicker name="attachment_file" multiple />
             <p className="text-xs text-gray-500 mt-1">
-              Upload the actual SOP document (Word / PDF / Excel) or a reference image. Max 10 MB.
+              Upload the SOP document and any related files (Word / PDF / Excel / images). Several files are fine:
+              10 MB each, 25 MB per upload — more can be added from the SOP page afterwards.
             </p>
           </div>
 

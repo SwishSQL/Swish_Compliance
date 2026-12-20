@@ -5,7 +5,7 @@ import type { Sop, SopStatus } from "./types";
 
 const SOP_SELECT = `
   s.id, s.code, s.title, s.description, s.version, s.status, s.revision_of_id, s.workflow_route, s.file_url,
-  s.attachment_data_url, s.attachment_name, s.attachment_mime,
+  (SELECT COUNT(*) FROM sop_attachments sa WHERE sa.sop_id = s.id) AS attachment_count,
   s.brand_id, b.name AS brand_name,
   s.department_id, d.name AS department_name,
   s.owner_id, u_o.display_name AS owner_name,
@@ -108,9 +108,8 @@ export type CreateSopInput = {
   description?: string | null;
   version?: string;
   file_url?: string | null;
-  attachment_data_url?: string | null;
-  attachment_name?: string | null;
-  attachment_mime?: string | null;
+  /** Files to attach on creation (sop_attachments, migration 011). */
+  attachments?: NewSopAttachment[];
   brand_id?: number | null;
   department_id?: number | null;
   /** Every department this SOP applies to (migration 052). */
@@ -188,25 +187,21 @@ export async function createSop(input: CreateSopInput): Promise<number> {
     const { rows } = await client.query<{ id: number }>(
       `INSERT INTO sops
         (code, title, description, version, status, file_url,
-         attachment_data_url, attachment_name, attachment_mime,
          brand_id, department_id, owner_id, created_by, effective_date, review_date,
          brand_is_function, is_all_departments,
          purpose, scope, process_flow, roles_responsibilities,
          inputs_outputs, tools_forms, kpis,
          ownership_review, appendices, signatures_approval)
        OUTPUT INSERTED.id
-       VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               $15, $16,
-               $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
+       VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7, $8, $9, $10, $11,
+               $12, $13,
+               $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
       [
         input.code ?? null,
         input.title,
         input.description ?? null,
         input.version ?? "1.0",
         input.file_url ?? null,
-        input.attachment_data_url ?? null,
-        input.attachment_name ?? null,
-        input.attachment_mime ?? null,
         brandId,
         departmentId,
         input.owner_id ?? input.created_by,
@@ -229,6 +224,7 @@ export async function createSop(input: CreateSopInput): Promise<number> {
     );
     const sopId = rows[0].id;
     await replaceSopDepartments(client, sopId, departmentIds);
+    await insertSopAttachments(client, sopId, input.attachments ?? [], input.created_by);
     return sopId;
   });
 }
@@ -239,13 +235,6 @@ export type UpdateSopInput = {
   title: string;
   description?: string | null;
   file_url?: string | null;
-  attachment_data_url?: string | null;
-  attachment_name?: string | null;
-  attachment_mime?: string | null;
-  /** When true, the attachment columns are replaced (including to NULL).
-   *  When false, the existing attachment stays untouched. Lets the edit
-   *  form re-save title/sections without forcing a re-upload. */
-  update_attachment: boolean;
   brand_id?: number | null;
   department_id?: number | null;
   /** Every department this SOP applies to (migration 052). */
@@ -269,12 +258,9 @@ export type UpdateSopInput = {
 
 /**
  * In-place edit of an SOP's content (title, description, 10 sections,
- * brand/dept/scope flags, dates, file URL/attachment). Status is NOT
- * touched — workflow stays driven by setSopStatus/transitionSopAction.
- *
- * The attachment columns are conditionally updated via CASE based on
- * `update_attachment` so a routine field edit doesn't blow away an
- * already-uploaded file.
+ * brand/dept/scope flags, dates, file URL). Status is NOT touched —
+ * workflow stays driven by setSopStatus/transitionSopAction. Files live in
+ * sop_attachments and are added / removed separately.
  */
 export async function updateSop(input: UpdateSopInput): Promise<void> {
   const brandId = input.brand_is_function ? null : input.brand_id ?? null;
@@ -287,26 +273,23 @@ export async function updateSop(input: UpdateSopInput): Promise<void> {
          title                  = $3,
          description            = $4,
          file_url               = $5,
-         attachment_data_url    = CASE WHEN $6 = 1 THEN $7  ELSE attachment_data_url END,
-         attachment_name        = CASE WHEN $6 = 1 THEN $8  ELSE attachment_name     END,
-         attachment_mime        = CASE WHEN $6 = 1 THEN $9  ELSE attachment_mime     END,
-         brand_id               = $10,
-         department_id          = $11,
-         owner_id               = COALESCE(CAST($12 AS INT), owner_id),
-         effective_date         = $13,
-         review_date            = $14,
-         brand_is_function      = $15,
-         is_all_departments     = $16,
-         purpose                = $17,
-         scope                  = $18,
-         process_flow           = $19,
-         roles_responsibilities = $20,
-         inputs_outputs         = $21,
-         tools_forms            = $22,
-         kpis                   = $23,
-         ownership_review       = $24,
-         appendices             = $25,
-         signatures_approval    = $26
+         brand_id               = $6,
+         department_id          = $7,
+         owner_id               = COALESCE(CAST($8 AS INT), owner_id),
+         effective_date         = $9,
+         review_date            = $10,
+         brand_is_function      = $11,
+         is_all_departments     = $12,
+         purpose                = $13,
+         scope                  = $14,
+         process_flow           = $15,
+         roles_responsibilities = $16,
+         inputs_outputs         = $17,
+         tools_forms            = $18,
+         kpis                   = $19,
+         ownership_review       = $20,
+         appendices             = $21,
+         signatures_approval    = $22
        WHERE id = $1`,
       [
         input.id,
@@ -314,10 +297,6 @@ export async function updateSop(input: UpdateSopInput): Promise<void> {
         input.title,
         input.description ?? null,
         input.file_url ?? null,
-        input.update_attachment,
-        input.attachment_data_url ?? null,
-        input.attachment_name ?? null,
-        input.attachment_mime ?? null,
         brandId,
         departmentId,
         input.owner_id ?? null,
@@ -341,16 +320,100 @@ export async function updateSop(input: UpdateSopInput): Promise<void> {
   });
 }
 
-export async function setSopAttachment(
-  id: number,
-  dataUrl: string | null,
-  name: string | null,
-  mime: string | null
-): Promise<void> {
-  await execute(
-    `UPDATE sops SET attachment_data_url = $2, attachment_name = $3, attachment_mime = $4 WHERE id = $1`,
-    [id, dataUrl, name, mime]
+/* ─── Files (sop_attachments, migration 011) ─────────────────────── */
+
+/** A validated upload, as produced by extractAttachments(). */
+export type NewSopAttachment = { dataUrl: string; name: string; mime: string; size: number };
+
+/** A SOP file without its content (the list on the SOP page). */
+export type SopAttachment = {
+  id: number;
+  sop_id: number;
+  file_name: string;
+  file_mime: string | null;
+  file_size: number | null;
+  uploaded_by: number | null;
+  uploaded_by_name: string | null;
+  uploaded_at: string;
+};
+
+/** Most files one SOP may hold (each up to 10 MB). */
+export const MAX_SOP_ATTACHMENTS = 30;
+
+async function insertSopAttachments(
+  client: TxClient,
+  sopId: number,
+  files: NewSopAttachment[],
+  userId: number | null
+): Promise<number[]> {
+  const ids: number[] = [];
+  for (const f of files) {
+    const { rows } = await client.query<{ id: number }>(
+      `INSERT INTO sop_attachments (sop_id, file_name, file_mime, file_size, data_url, uploaded_by)
+       OUTPUT INSERTED.id
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [sopId, f.name.slice(0, 400), f.mime.slice(0, 200), f.size, f.dataUrl, userId]
+    );
+    ids.push(rows[0].id);
+  }
+  return ids;
+}
+
+/** Add files to a SOP, all or none. */
+export async function addSopAttachments(
+  sopId: number,
+  files: NewSopAttachment[],
+  userId: number
+): Promise<number[]> {
+  if (files.length === 0) return [];
+  return withTransaction((client) => insertSopAttachments(client, sopId, files, userId));
+}
+
+/** A SOP's files, oldest first, without their content. */
+export async function listSopAttachments(sopId: number): Promise<SopAttachment[]> {
+  return queryAll<SopAttachment>(
+    `SELECT a.id, a.sop_id, a.file_name, a.file_mime, a.file_size, a.uploaded_by,
+            u.display_name AS uploaded_by_name, a.uploaded_at
+     FROM sop_attachments a
+     LEFT JOIN users u ON u.id = a.uploaded_by
+     WHERE a.sop_id = $1
+     ORDER BY a.uploaded_at, a.id`,
+    [sopId]
   );
+}
+
+export async function countSopAttachments(sopId: number): Promise<number> {
+  const row = await queryOne<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM sop_attachments WHERE sop_id = $1`,
+    [sopId]
+  );
+  return row?.n ?? 0;
+}
+
+/** One file with its content (the download route). */
+export async function getSopAttachment(
+  id: number
+): Promise<(SopAttachment & { data_url: string }) | undefined> {
+  return queryOne(
+    `SELECT a.id, a.sop_id, a.file_name, a.file_mime, a.file_size, a.uploaded_by,
+            NULL AS uploaded_by_name, a.uploaded_at, a.data_url
+     FROM sop_attachments a WHERE a.id = $1`,
+    [id]
+  );
+}
+
+/** Remove files of one SOP. Returns the names of the files removed. */
+export async function deleteSopAttachments(sopId: number, ids: number[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  return withTransaction(async (client) => {
+    const { rows } = await client.query<{ file_name: string }>(
+      `DELETE FROM sop_attachments
+       OUTPUT DELETED.file_name
+       WHERE sop_id = $1 AND id = ANY($2::int[])`,
+      [sopId, ids]
+    );
+    return rows.map((r) => r.file_name);
+  });
 }
 
 export type SopEvent = {
@@ -405,14 +468,12 @@ export async function createSopRevision(
       `INSERT INTO sops
          (code, title, description, version, status, file_url, brand_id, department_id,
           owner_id, created_by, effective_date, review_date,
-          attachment_data_url, attachment_name, attachment_mime,
           purpose, scope, process_flow, roles_responsibilities, inputs_outputs,
           tools_forms, kpis, ownership_review, appendices, signatures_approval,
           brand_is_function, is_all_departments, home_domain_id, revision_of_id, workflow_route)
        OUTPUT INSERTED.id
        SELECT code, title, description, $2, 'draft', file_url, brand_id, department_id,
               owner_id, $3, effective_date, review_date,
-              attachment_data_url, attachment_name, attachment_mime,
               purpose, scope, process_flow, roles_responsibilities, inputs_outputs,
               tools_forms, kpis, ownership_review, appendices, signatures_approval,
               brand_is_function, is_all_departments, home_domain_id, id, $4
@@ -423,6 +484,15 @@ export async function createSopRevision(
     await tx.query(
       `INSERT INTO sop_departments (sop_id, department_id)
        SELECT $1, department_id FROM sop_departments WHERE sop_id = $2`,
+      [newId, sopId]
+    );
+    // The new version starts with the same files; changing them there
+    // leaves the approved version's files as they are.
+    await tx.query(
+      `INSERT INTO sop_attachments (sop_id, file_name, file_mime, file_size, data_url, uploaded_by, uploaded_at)
+       SELECT $1, file_name, file_mime, file_size, data_url, uploaded_by, uploaded_at
+       FROM sop_attachments WHERE sop_id = $2
+       ORDER BY uploaded_at, id`,
       [newId, sopId]
     );
     return newId;

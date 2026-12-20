@@ -412,9 +412,14 @@ export async function importRecruitmentSopAction(): Promise<void> {
     title: "Recruitment SOP",
     description,
     version: "1.0",
-    attachment_data_url: dataUrl,
-    attachment_name: "Recruitment_SOP_Universal_Template.xlsx",
-    attachment_mime: mime,
+    attachments: [
+      {
+        dataUrl,
+        name: "Recruitment_SOP_Universal_Template.xlsx",
+        mime,
+        size: buffer.length,
+      },
+    ],
     department_id: dept?.id ?? null,
     effective_date: "2026-06-01",
     review_date: "2026-12-01",

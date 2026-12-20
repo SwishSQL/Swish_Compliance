@@ -7,7 +7,13 @@ import LinkedRecordsPanel from "@/features/links/LinkedRecordsPanel";
 import { notFound } from "next/navigation";
 import { requireUser, canDeleteOrArchive, canEditSops } from "@/lib/auth/guard";
 import Workspace from "@/features/shell/Workspace";
-import { getSopById, listSopEvents, getOpenRevision } from "@/features/sops/repository";
+import {
+  getSopById,
+  listSopEvents,
+  getOpenRevision,
+  listSopAttachments,
+  MAX_SOP_ATTACHMENTS,
+} from "@/features/sops/repository";
 import { queryAll } from "@/lib/db";
 import {
   SOP_STATUS_LABEL,
@@ -22,8 +28,6 @@ import {
 } from "@/features/sops/types";
 import { getUserScope } from "@/lib/auth/access";
 import {
-  updateSopAttachmentAction,
-  removeSopAttachmentAction,
   updateSopLinkAction,
   reviseSopAction,
 } from "@/features/sops/actions";
@@ -33,8 +37,8 @@ import {
   getAckStats,
   listAcknowledgments,
 } from "@/features/sops/acknowledgments/repository";
-import FilePicker from "@/features/sops/FilePicker";
-import AttachmentDisplay from "@/features/sops/AttachmentDisplay";
+import SopAttachmentList from "@/features/sops/SopAttachmentList";
+import SopFileUploadForm from "@/features/sops/SopFileUploadForm";
 import ApprovalActions from "@/features/sops/ApprovalActions";
 import DeleteEntityButton from "@/features/admin/delete/DeleteEntityButton";
 import {
@@ -103,7 +107,7 @@ export default async function SopDetailPage({
 
   const locked = isSopLocked(sop.status);
   const transitions = availableTransitions(actor, sop);
-  const events = await listSopEvents(id);
+  const [events, files] = await Promise.all([listSopEvents(id), listSopAttachments(id)]);
 
   // Cross-references (user spec): each SOP has ONE home domain (from its
   // department); its frameworks are the ones under that home domain.
@@ -232,7 +236,7 @@ export default async function SopDetailPage({
             )}
             {canEditAttachment && (
               <Link href={`/sops/${sop.id}?tab=overview#files`} className={secondaryBtn}>
-                Manage link and file
+                Manage link and files
               </Link>
             )}
             {sop.file_url && (
@@ -247,9 +251,12 @@ export default async function SopDetailPage({
         }
       />
 
-      {sop.attachment_data_url && (
+      {files.length > 0 && (
         <div className="mb-4">
-          <AttachmentDisplay dataUrl={sop.attachment_data_url} name={sop.attachment_name} mime={sop.attachment_mime} />
+          <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+            Files ({files.length})
+          </div>
+          <SopAttachmentList files={files} sopId={sop.id} />
         </div>
       )}
 
@@ -469,8 +476,9 @@ export default async function SopDetailPage({
       )}
 
       <SopDetailTabs sopId={sop.id} active={tab} feedback={fbTotal} />
+      {/* File messages are shown in the files section, where the page lands. */}
       <Flash
-        saved={sp.saved}
+        saved={sp.saved === "files" || sp.saved === "file_removed" ? undefined : sp.saved}
         error={sp.error}
         savedText={
           sp.saved === "link"
@@ -641,6 +649,16 @@ export default async function SopDetailPage({
       {/* Manage external link + attachment (any status, logged) */}
       {canEditAttachment && (
         <div id="files" className="bg-white rounded-2xl border border-gray-200 shadow-sm p-8 mb-4 scroll-mt-24">
+          {(sp.saved === "files" || sp.saved === "file_removed") && (
+            <Flash
+              saved={sp.saved}
+              savedText={
+                sp.saved === "files"
+                  ? "Files uploaded. The upload is recorded in the history."
+                  : "File removed. The change is recorded in the history."
+              }
+            />
+          )}
           <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider mb-4">
             External link
           </h3>
@@ -664,57 +682,25 @@ export default async function SopDetailPage({
             </span>
           </form>
           <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider mb-4 pt-5 border-t border-gray-100">
-            Attachment
+            Files ({files.length})
           </h3>
-
-          {sop.attachment_data_url ? (
-            <div className="space-y-3">
-              <p className="text-sm text-gray-600">
-                Replace the current file or remove it. Every change is recorded in the audit log
-                {locked ? " as made after approval." : "."}
-              </p>
-              <form action={updateSopAttachmentAction} className="space-y-3">
-                <input type="hidden" name="id" value={sop.id} />
-                <FilePicker name="attachment_file" />
-                <button
-                  type="submit"
-                  className="bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
-                >
-                  Replace attachment
-                </button>
-              </form>
-
-              <form action={removeSopAttachmentAction} className="pt-2 border-t border-gray-100">
-                <input type="hidden" name="id" value={sop.id} />
-                <button
-                  type="submit"
-                  className="text-sm text-red-600 hover:text-red-800 hover:underline"
-                >
-                  Remove the current attachment
-                </button>
-              </form>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {locked && (
-                <p className="text-sm text-gray-600">
-                  This SOP is approved, so its content is locked — but you can still attach
-                  its source document. The upload is recorded in the audit log as made
-                  after approval.
-                </p>
-              )}
-              <form action={updateSopAttachmentAction} className="space-y-3">
-                <input type="hidden" name="id" value={sop.id} />
-                <FilePicker name="attachment_file" />
-                <button
-                  type="submit"
-                  className="bg-brand-700 hover:bg-brand-800 text-white px-4 py-2 rounded-lg text-sm font-medium"
-                >
-                  Upload attachment
-                </button>
-              </form>
-            </div>
-          )}
+          <div className="space-y-4">
+            {files.length > 0 ? (
+              <SopAttachmentList files={files} sopId={sop.id} canRemove />
+            ) : (
+              <p className="text-sm text-gray-500">No files attached yet.</p>
+            )}
+            <p className="text-sm text-gray-600">
+              {locked
+                ? "This SOP is approved, so its content is locked — but you can still add or remove its documents. "
+                : ""}
+              Add as many files as you need (up to {MAX_SOP_ATTACHMENTS} per SOP, 10 MB each). Every upload and
+              removal is recorded in the history{locked ? " as made after approval" : ""}.
+            </p>
+            {files.length < MAX_SOP_ATTACHMENTS && (
+              <SopFileUploadForm sopId={sop.id} />
+            )}
+          </div>
         </div>
       )}
 
@@ -967,6 +953,7 @@ function friendlyAction(action: string): { label: string; tone: string } {
   if (action === "sop:archived")                 return { label: "Archived", tone: "bg-gray-100 text-gray-700" };
   if (action === "sop:restored")                 return { label: "Restored from archive", tone: "bg-emerald-50 text-emerald-700" };
   if (action === "sop:attachment_updated")       return { label: "Attachment updated", tone: "bg-indigo-50 text-indigo-700" };
+  if (action === "sop:attachment_added")         return { label: "Files added", tone: "bg-indigo-50 text-indigo-700" };
   if (action === "sop:attachment_removed")       return { label: "Attachment removed", tone: "bg-gray-100 text-gray-600" };
   if (action === "sop:link_updated")             return { label: "Link updated", tone: "bg-indigo-50 text-indigo-700" };
   if (action === "sop:revision_started")         return { label: "New version started", tone: "bg-amber-50 text-amber-700" };
